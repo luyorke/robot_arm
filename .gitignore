@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Secrets & local hardware config
+.env
+.env.*
+config.json
+*.local.json
+*.local.yaml
+
+# Runtime camera frames, logs, temp outputs
+frames/
+logs/
+outputs/
+*.log
+*.tmp
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
