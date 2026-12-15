@@ -4,9 +4,13 @@
 
 ## 1. 当前主线定位
 
-- **硬件平台**：SO-ARM101 机械臂 + 腕部普通 RGB 摄像头 + 全局普通 RGB 摄像头（硬件参考 `omjambhale/so101-claude`）。
-- **技术路线**：**方案 4A** —— 基于 VLM API 做高层感知/规划，配合本地确定性运动学与双摄视觉闭环执行抓取控制。
-- **阶段边界**：当前**不**部署本地 VLA（如 SmolVLA/ACT/RTC），不提前开发与 4A 主线无关的功能。
+- **硬件与目标平台**：单台 SO-ARM101 从臂（无 Leader 主臂、无深度相机）+ 腕部普通 RGB + 全局普通 RGB；本机为 WSL2 Ubuntu 22.04（AMD 核显），重训练使用 **Google AI Pro 附带的 Colab Pro GPU（A100 / L4）**（AutoDL 作备选）。
+- **技术路线（Sim-First · 路线 A）**：
+  - **先在 MuJoCo（WSL2）仿真闭环验证并量化刷分，再回迁真机**。不再在真机上盲目打补丁。
+  - 架构采用 **Zero-Teleop 分层视觉提示闭环**：System 2（VLM API，如 Gemini Robotics-ER 2，负责自然语言理解与语义目标定位） + 视觉提示/掩码桥接 + System 1（MuJoCo 零遥操作蒸馏出的 **Visual-Prompted ACT (ResNet-18, 51.6M)**，本机无独显 CPU 可实时闭环控制）。
+- **阶段边界与基线保留**：
+  - 按 `PROGRESS.md` 的 Stage 1 → Stage 4 严格推进；未跑通仿真量化验收（冻结 100 题 ≥90% 成功率）前，不盲目切回真机调参。
+  - 保留现有真机 4A 代码（`arm.py`、`kinematics.py`、`cameras.py`、`agent.py`、`calibrate.py`）作为仿真尸检基线与 Stage 4 真机回迁的底层驱动参照。
 
 ## 2. 沟通与决策准则
 

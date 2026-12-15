@@ -16,8 +16,15 @@ config.json
 frames/
 logs/
 outputs/
+datasets/
+checkpoints/
 *.log
 *.tmp
+MUJOCO_LOG.TXT
+
+# Large third-party MuJoCo STL meshes & generated mat texture (auto-fetched / regenerated)
+assets/so101_mjcf/assets/*.stl
+assets/so101_mjcf/_aruco_mat_sim.png
 
 # OS & editor
 .DS_Store
