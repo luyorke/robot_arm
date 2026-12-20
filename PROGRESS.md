@@ -4,7 +4,37 @@
 
 ## 当前状态快照
 
-- **主线与最终状态**：Sim-First · 零遥操作路线 A **Stage 1 → Stage 4 全阶段正式闭环收官！** 已在物理白臂 SO-ARM101 + 双普通 USB RGB 摄像头 + 无独显笔记本 CPU 上，以 **0 遥操作、0 真机训练数据、0 仿真真值掩码**，实测跑通 **纯自然语言（Gemini Robotics-ER 2）→ 跨视角 EdgeSAM → Visual-Prompted ACT v3 → 真机抓起并自动轻放归位** 全链路。
+- **2026-12-20 Stage 4 真机回迁（RUA v2 单物抓取）软件底座与 Colab 一键加密隧道就绪，待实机重标定与首跑验证**：
+  - **已确认方案（用户拍板）**：① 云端慢脑采用 **Colab Pro `Qwen/Qwen3-VL-8B-Instruct` + Bearer 鉴权免费 HTTPS 隧道**（零 API 账单、协议与仿真 100% 一致）；② 因底座/双摄支架较 12-06 有移动，先重跑 `calibrate.py --table`（及 `--verify`）；③ 先专攻 **单物抓取** 跑稳，再推进两区分类（光桌面 vs 白 A4 纸，无彩纸）。
+  - **已落地代码（根目录遗留业务代码 0 修改）**：
+    1. [real_backend.py](rua_arm/real_backend.py)：`RealRobotBackend`（对接 `SO101Arm` + `DualCameraRig` 到 `RuaRuntime` / `RuaAgentRunner` / `make_act_v3_skill_runner`）+ 真实木桌/白臂 CIELAB 曝光对齐去阴影 SoM 检测器 `detect_real_scene_marks` + 零网络定点测试客户端 `FixedMarkChoiceClient` + 零力矩预检 CLI（`--home` / `--release` / `--capture-empty` / `--preview-som` / `--dry-run`）与半速实机抓取 CLI（默认 `0.5× = 10 Hz`、本地硬约束 `Goal=Present` 同步、`prev_cmd` 限速、`safe_filter_action` 多连杆倾斜桌高护栏、`wrist_align_shift_320` 光轴对齐、强捏辅助、`Ctrl+C` 冻结保力矩不误放）。
+    2. [runtime.py](rua_arm/runtime.py) & [agent_loop.py](rua_arm/agent_loop.py)：仅增最小可选钩子（`detect_scene_marks`、`before_skill_replan`、`filter_skill_action`、`is_grasp_held` 及 `User-Agent` 隧道兼容头），`SimRobotBackend` 路径逐位零改动。
+    3. [colab_rua_vlm.ipynb](rua_arm/colab_rua_vlm.ipynb)：新增 **Cell 7**（真机专用极速入口，可跳过 Drive/MuJoCo 直接启动或复用 vLLM + 本地 `127.0.0.1:8001` 随机 32 位 Bearer 鉴权代理 + 匿名 `cloudflared` 隧道 + `401` 拒访与 `200` 多模态 `structured_outputs.choice` 端到端自检），同步更新 Cell 6 一并清理隧道与代理。
+  - **本地全量回归验证（不含真机实测）**：[test_rua.py](rua_arm/test_rua.py) **39/39**（含新增 3 项 Stage 4 离线模拟真机测试）+ [test_sim.py](test_sim.py) **16/16** + [test_calibrate.py](test_calibrate.py) **5/5** = **60/60 全通**；`sorting_env.py` 校验、`agent_loop.py --smoke-sim` PASS，[colab_rua_vlm.ipynb](rua_arm/colab_rua_vlm.ipynb) **7/7** 代码单元编译通过。**尚未在物理真机通电实跑**，等待用户完成桌面重标定与 `--capture-empty` / `--preview-som` / `--dry-run` 后首测。
+- **2026-12-20 RUA v2 (`high_som_v3` + `sort_ctrl_v2`) Colab GPU 真实开源 VLM 冻结 `100+100` 全量双达标收官（Pick S4 `97/100` + Color Sorting `94/100` / 逐物 `97.67%`，双项远超 `≥90%` 线，全程 938 请求 `0` API 错、零 API 账单）**：
+  - **Colab GPU `Qwen/Qwen3-VL-8B-Instruct`（`high_som_v3` + `sort_ctrl_v2` + `hybrid_act_skill`，零 API 费用）最终冻结 `100+100` 官方验收成绩**：
+    - **Gate 2（隔离开发集 `10+10`）**：Dev Pick S4 (`1000..1009`) **`10/10 (100.0%)`**、Dev Color Sorting (`dev_000..009`, `hlv3_sc2`) **`10/10 (100.0%)`**（`infra_errs=0`）。
+    - **冻结 100 题 Pick S4（`seeds 2000..2099`，`eval_pick_100_Qwen_Qwen3-VL-8B-Instruct_hlv3_hybrid.json`，`run_id=pick-7010c6a6ec`）**：**`97/100 (97.0%)`**（**160 步内同为 `97.0%`**，**已见 `78/80 (97.5%)`**、**未见 `19/20 (95.0%)`**，8 类逐物与 ACT v3 GT 掩码上限零掉点逐题追平；`p50=3.27 s / 102.5 步`、`p95=4.13 s / 127.1 步`、`201` 请求总输入 `46,620 tokens`、`0` 错）。
+    - **冻结 100 场 Color Sorting `eval`（`seeds 4000..4099`，`eval_sort_100_Qwen_Qwen3-VL-8B-Instruct_hlv3_sc2_hybrid.json`，`run_id=sort-eval-9038a054`，`sorting_controller_version=sort_ctrl_v2`，`suite_sha256=f6c92d4a...`）**：**`100/100` 完整跑满**（`not_run=0`、`0` API/传输错），**整场全对 `94/100 (94.0%)`**（较旧版 `69/100` 暴涨 **`+25.0%`**、较 v1 `0/41` 跃升 `+94%`，首 22 场 `22/22`、末 20 场 `20/20`）、**逐物准确率 `97.67%`**（较 `83.50%` 提升 `+14.17%`，零 `0.00` 整场崩盘）；`p50=17.38 s / 503.0 步`（较 `679.0` 步降 `25.9%`）、`p95=33.57 s / 987.6 步`（`step_budget_exhausted` 由 `14` 场清零至 **`0` 场**）、`737` 请求总输入仅 `202,858 tokens`（~`2.03k tok/场`）、`total_recovery_attempts` 由 `342` 压至 `146`（`-57.3%`）；仅 6 场失利（`physical_failure=5`：`eval_022/025/037/040/073` 均获 `0.50–0.67` 逐物分 + `max_requests_exhausted=1`：`eval_079` `acc=0.67`）。
+    - **零过拟合验证**：全程未触碰冻结 `eval`，`dev_000..049`（`46/50 = 92%`）→ 独立盲测 `dev_050..099`（`46/50 = 92%`）→ 冻结 `eval_000..099` 真实 8B VLM（**`94/100 = 94.0%`**）呈现完美泛化。
+  - **四阶段 Codex #1 (`codex`) ↔ Codex #2 (`codex_2`) 交叉审查与实现摘要**（根目录 0 改动、物体级 0 GT 泄漏；注：空桌标定沿用既有 `visual_prompt_bridge.py:build_sim_empty_table_calibration` 调用 `table_surface_z()` 拟合空桌 `plane_abc` 的基线边界，真机对应 `calibrate.py --table` 物理触桌标定）：
+    1. **零 GT `InitialPrompt.box_xyxy` + 空抓早退（`agent_loop.py`）**：Sorting 模式下（由原始 RGB 是否检测到色区严格门控，Pick S4 `1000..1009` 1,021 步关节命令哈希 100% 逐帧不变）复用 SoM RGB 检测框传给 EdgeSAM，消除绿块与相邻绿垫合并（37 个绿块最大质心偏移由 >4 px 降至 `0.66 px`，6 场原失败首抓 `0/6 → 6/6`）；高位连续 6 帧空闭提前结束空抓（开发集 50/50 次触发零误截断）。
+    2. **世界轴对齐低扭转放置（`agent_loop.py`）**：基于感知 FK 与 `jaw_axis_xy` 迭代求解与世界 X/Y 对齐的最小腕角转动解，并完整核验悬停/接触/张爪/抬升 IK 与工作区净空（红块轴偏角由 `36.58° → 2.67°`，49 个配对首放由 `36/49 → 44/49`）。
+    3. **零 GT 自标定视差比轮廓验收（`perception.py`）**：按目标色区颜色过滤，用 36 方向完整轮廓 vs 亮顶面反推免高度视差比 `λ`，计算真实底面中心与连续有符号越界量 `signed_overhang_mm`（49 帧配对：`MAE 4.06 → 1.78 mm`、`P95 7.66 → 3.43 mm`、蓝柱 X 系统偏差 `-5.39 → +1.07 mm`、误重试率 `50.0% → 2.8%`），并与 `prepare()` 已放过滤完全联动（含目标区干净边界缓存与遮挡置信门控）。
+    4. **短轴 38% 张口重抓 + 阻尼补偿 + 肩轴极坐标偏置 + 掉件/白误检修复**：顶面 PCA 短轴 + 38% 预张口将绿块强制配对重抓由 `5/14 → 14/14 (100%)`；阻尼重试补偿 `0.25 / ±8 mm` 消除过冲；按肩轴 `(38.8353, 0)` 做 Polar 跨区偏置传递（`dev_000..049` 较 Cartesian 额外 +3 场至 `46/50`）；修复未发现色区误隐藏、空爪 Home `uncertain` 误判、裸桌白高亮误检、搬运丢件（含 `move_pose` 与零落地视觉复核）及剩余物体步数预留；新增 `SORTING_CONTROLLER_VERSION="sort_ctrl_v2"` 与 Notebook `hlv3_sc2` 文件名隔离，防止 Colab 静默复用旧 `69/100` 断点（同时保留 Pick S4 `hlv3` `97/100` 断点兼容）。
+  - **本地零 GT 纯提示词客户端全量 `dev` 验证（`high_level + hybrid_act_skill`，S4 全扰动，`max_steps=1200`，`max_requests=14`；非 Colab 真实 VLM 分数）**：
+    - `dev_000..049`（50 场）：由基线 `40/50 (80.0%)`（最终全对 `38/50`、逐物 `89.6%`、误重试 `47/72`、均耗 `717.5` 步）跃升至 **`46/50 (92.0%)`**（最终全对 **`46/50`**、逐物 **`96.0%`**、误重试 **`7/20`**、均耗 **`530.6`** 步）；
+    - `dev_050..099`（**50 场独立未见盲测，全程 `--use-http`**）：**`46/50 (92.0%)`**（最终全对 **`46/50`**、逐物 **`120/125 = 96.0%`**、双物 **`25/25 = 100%`**、三物 `21/25 = 84%`、误重试 `7/23`、均耗 `551.3` 步、`0` 传输错）；合计 100 场 `dev` **`92/100 (92.0%)` / 逐物 `240/250 (96.0%)`**；
+    - M1–M6 审阅修复后复测：`dev_000..009`（Gate 2 开发集，`--use-http`）**`9/10 (90.0%)`**，`dev_050..059` `8/10` 零回归；Pick S4 `1000..1009` 保持 **`10/10 (100.0%)`** 且与旧包 1,021 步关节命令逐帧一致；
+    - **全量本地回归与净室打包**：[test_rua.py](rua_arm/test_rua.py) **36/36** + 根目录基线 **21/21** = **57/57 全通**，`sorting_env.py` 校验与 `--smoke-sim` PASS，[colab_rua_vlm.ipynb](rua_arm/colab_rua_vlm.ipynb) 6/6 编译通过；新净室包位于 `logs/rua_arm/rua_arm_colab_bundle_with_act.tar.gz`（`188.98 MiB`, 43 文件, `sha256=4ec446e96d328aaa39e6018839b40d1766d92ac1275141b4168635cb63f8a7c9`）与 `_light.tar.gz`（`6.673 MiB`, 37 文件, `sha256=81b43dcefc34bcdf55acca900224c12934f434d5f47f83be33f9f324046aed04`），根目录业务 Python 0 修改。
+- **2026-12-20 `rua_arm` RUA v2 (`high_som_v3` 旧版控制器) 首个 Colab GPU 真实开源 VLM 冻结 `100+100` 全量验收基线（Pick S4 `97/100` 追平 GT 上限达标；Color Sorting `69/100` / 逐物 `83.5%`；全程 `0` API 错）**：
+  - **Colab GPU `Qwen/Qwen3-VL-8B-Instruct`（`high_som_v3` + `hybrid_act_skill`，零 API 账单）Gate 2 与冻结 `100+100` 全量实测**：
+    - **Gate 2（隔离开发集 `10+10`）**：Pick S4 (`1000..1009`) **`10/10 (100.0%)`**、Color Sorting (`dev_000..009`) **`8/10 (80.0%)`**（`infra_errs=0`，与本地 Oracle-ID 上限完全一致）。
+    - **冻结 100 题 Pick S4（`seeds 2000..2099`，`eval_pick_100_Qwen_Qwen3-VL-8B-Instruct_hlv3_hybrid.json`，`run_id=pick-7010c6a6ec`）**：**`97/100 (97.0%)`**（**160 步内同为 `97/100 = 97.0%`**，**已见 `78/80 (97.5%)`**、**未见 `19/20 (95.0%)`**，`not_run=0`、`0` API/传输错）——**8 类逐物与 ACT v3 GT 掩码基线（`97/100`）零掉点逐题完全追平**（`red_cube 14/14`、`blue_cylinder 13/13`、`green_block 13/13`、`orange_capsule 13/13`、`teal_bottle [未见] 10/10`、`earbuds_case 13/14`、`yellow_eraser 12/13`、`purple_block [未见] 9/10`；仅 `ep=63/78/94` 物理/步数失败）；`p50=3.27 s / 102.5 步`、`p95=4.13 s / 127.1 步`、`201` 请求（均 `2.01` 轮/集）、总输入仅 `46,620 tokens`（`466 tok/集`），**远超 `≥90%` 仿真量化验收线**（较 v1 `2/100` 跃升 `+95%`）。
+    - **冻结 100 场 Color Sorting `eval`（`seeds 4000..4099`，`eval_sort_100_Qwen_Qwen3-VL-8B-Instruct_hlv3_hybrid.json`，`run_id=sort-eval-0027f6d4`，`suite_sha256=f6c92d4a...`）**：**`100/100` 完整跑满**（`not_run=0`、`0` API/传输错），**整场全对 `69/100 (69.0%)`**、**逐物准确率 `83.50%`**（`act_skill_invocations=327`、`p50=15.75 s / 679 步`、`p95=33.09 s / 1200 步`、`805` 请求总输入仅 `222,919 tokens` ~2.23k tok/场，较 v1 `0/41` 彻底打通）；31 场失利构成为 `physical_failure=16`、`step_budget_exhausted(1200)=14`（含 `eval_001` 结束时三物已全落区 `acc=1.00` 但步数耗尽）、`max_requests_exhausted=1`（诚实记录：Sorting 尚未达 `≥90%` 整场线）。
+  - **Colab T4 `Qwen/Qwen3-VL-4B-Instruct` Gate 2 对照**：Dev Pick S4 (`1000..1009`) **`10/10 (100.0%)`**（全 2 轮、`8.88 s/集`、`463 tok/集`），Dev Color Sorting (`3000..3009`) **`7/10 (70.0%)` / 逐物 `86.67%`**（`0` 错）。
+  - **本地验证基线**：[test_rua.py](rua_arm/test_rua.py) 27/27 + 根目录基线 21/21 = **48/48 全通**，`--smoke-sim` PASS，Notebook 6/6 编译通过；净室包位于 `logs/rua_arm/rua_arm_colab_bundle_with_act.tar.gz`（`188.97 MiB`, `sha256=ddc8537b...`）与 `_light.tar.gz`（`6.66 MiB`, `sha256=08273be7...`），根目录业务 Python 0 修改。
+- **既有 ACT 基线最终状态（2026-12-06 历史记录）**：Sim-First · 零遥操作路线 A **Stage 1 → Stage 4 全阶段正式闭环收官！** 已在物理白臂 SO-ARM101 + 双普通 USB RGB 摄像头 + 无独显笔记本 CPU 上，以 **0 遥操作、0 真机训练数据、0 仿真真值掩码**，实测跑通 **纯自然语言（Gemini Robotics-ER 2）→ 跨视角 EdgeSAM → Visual-Prompted ACT v3 → 真机抓起并自动轻放归位** 全链路。
 - **Stage 4 真机实测收官战绩（2026-12-06，物理白色 SO-ARM101，本机 CPU）**：
   - **硬件与光学对齐根因突破**：
     1. 修复 Windows `CAP_DSHOW` 带宽协商顺序（先 `WIDTH/HEIGHT/FPS=20` 再设 `FOURCC=MJPG`）+ 黑屏自动重连看门狗，USB 2.0 集线器带宽从 `36.9 MB/s` 降至 `14.3 MB/s`，连续 >19,000 帧 `20 fps` 零黑屏；
@@ -40,17 +70,27 @@
 
 ## 已确认事实（本轮核查与基线约束）
 
+- **RUA 新资源/工作流约束（2026-12-15/18）**：三个 Google AI Pro 账号各 200 Colab CU（名义 600 CU，实际余额未登录核验）；`.env` 已配置三密钥 `GEMINI_API_KEYS`（Key #1/#3 实测为 `v1beta` Free Tier `5 RPM / 20 RPD`，Key #2 为 AI Studio 预付项目并已触发 `402` 预付耗尽），主线已全面转向零 API 账单的 Colab Pro 开源 VLM 方案 B。用户已确认仿真冻结三区颜色分类布局（[sorting_suite.json](rua_arm/sorting_suite.json)）。T3 多 agent 分工已实跑四轮：A1 主协调 + A2/A3 / Codex #1 & #2（`gpt-6.3-astra`）并行研发 + CodeBuddy（**仅用 `minimax-m4` 或 `deepseek-v4.1-flash`**）四轮独立对抗审查。
+- **RUA v2 本地与前期实测结果**：全套纯 Python typed-job 引擎、零 GT SoM 感知器与闭环代理完整通过 **48/48 回归**（[test_rua.py](rua_arm/test_rua.py) 27/27 + [test_sim.py](test_sim.py) 16/16 + [test_calibrate.py](test_calibrate.py) 5/5）。RUA v2 本机 WSL2 Oracle-ID 物理上限（`high_level + hybrid_act_skill`，零 GT 进引擎/感知）：Pick S4 30 题（20 已见 + 10 未见）**`30/30 (100.0%)`**，Color Sorting `dev` 30 场 **`24/30 (80.0%)` / 逐物 `89.44%`**（审阅修复后 HTTP 抽检 `dev_000..009` 为 **`8/10 (80.0%)` / 逐物 `93.33%`**）。前期 RUA v1 Colab T4 首跑（`Qwen3-VL-4B` + `low_level` + `geometric_only`）跑完 Pick 100/100（2/100）+ Sorting 41 场（0/41，上下文溢出），已据此完成 RUA v2 架构重铸。根目录既有业务代码 0 修改。
 - **动作空间与最优重规划步长**：20 Hz 绝对关节位置 + 夹爪开度；ACT v3 配置 `chunk_size=32`（1.6 s）匹配 `replan_steps=32`（`eval_sim_policy.py` 与 `train_colab.ipynb` 默认值已同步更新为 `32`），恰好对应每阶段 1 次视觉重规划（Home→悬停→腕部对准+下抓→闭合+举起，全抓仅需 3–4 次推理）；配合 EdgeSAM-3x ONNX 跨视角桥接单周期 `1.00–1.09 s`，在 1.6 s 窗口内留有充足余量。
 - **冻结 100 题评测口径完全不变**：`seeds 2000..2099`、80 已见 + 20 未见（`purple_block`/`teal_bottle`）、S4 扰动、抬升 ≥4.0 cm 且连续接触稳持 6 帧；Stage 3a/3b 产物与最终权重统一归档于 `logs/act_so101_vprompt_v3/`，旧 SmolVLA 中间权重/调试日志与一次性截图已清理（释放 `1.36 GB`），全部代表性对比图与真机演示视频保留于 `frames/`。
 - **测试回归全通**：[test_sim.py](test_sim.py)（16/16 通过，含真机标定缩放、`prev_cmd` 防重力滞后与桌高软限位安全测试）+ [test_calibrate.py](test_calibrate.py)（5/5 通过）= **21/21 全部通过**。
 
 ## 待确认项
 
-- 无阻塞项（Stage 4 已正式收官；后续如扩展 Pick-and-Place 抓放或大规模真机多物体批量压测，可基于现行 `run_real_act.py` 直接演进）。
+- **Stage 4 真机实测反馈（当前主线：单物抓取）**：
+  - 完成重标定（`calibrate.py --table` + `--verify`）与零力矩 `--capture-empty` / `--preview-som` / `--dry-run` 后，回传真机 SoM 识别图与首次半速（`--speed-scale 0.5`）自然语言抓取结果；
+  - 单物抓取跑稳后，再启动第二阶段真机两区分类（光桌面 vs 白 A4 纸）的检测与放置适配。
 
 ## 下一步行动
 
-- **日常演示与复现**：请直接按 [README.md](README.md) 的终端步骤启动 Windows 双摄桥 → 透传 `/dev/ttyACM0` → 运行 `python run_real_act.py --mode gemini --task "Pick up the purple bottle." --auto-release`。
+- **真机 Stage 4 按步启动（详见本轮终端指南，先零力矩后半速通电）**：
+  1. Windows 启动双摄桥（`uv run cameras.py --serve`）+ `usbipd` 透传串口进 WSL2 + `python arm.py --diagnose` 体检；
+  2. 铺上 `assets/calibration_mat_A4.pdf` 重跑 `python calibrate.py --table` 与 `python calibrate.py --verify`（若换了相机/支架顺便检查 `wrist_align_shift_320`）；
+  3. 撤走标定垫，执行 `python rua_arm/real_backend.py --home` → `--capture-empty` → 放物体执行 `--preview-som` 检查 `frames/real_rua_som_preview.jpg`；
+  4. 在 Colab Pro 运行 [colab_rua_vlm.ipynb](rua_arm/colab_rua_vlm.ipynb) **Cell 1 → Cell 7** 获取 `RUA_VLM_URL` 与 `RUA_VLM_TOKEN`；
+  5. WSL2 先跑零力矩 `--dry-run`，核对 `frames/real_rua_dryrun.jpg` 后再跑半速 `--speed-scale 0.5 --auto-release` 真机首抓（完成后在 Colab 运行 **Cell 6 并断开运行时**止损 CU）。
+- **日常既有 ACT 基线演示**：`python run_real_act.py --mode point --px U V --auto-release`（根目录驱动未改动）。
 - **工作汇报交付**：已同步生成图文精简版 Word 汇报文档 [SO-ARM101_项目技术汇报.docx](SO-ARM101_项目技术汇报.docx)。
 
 **v3 上传包 SHA-256（归档）**：`137f8abbeab9bc0235b0b782644c967cac4e4c72bb653ad78b933033f81e016b`（权重在 `logs/act_so101_vprompt_v3/pretrained_model/`）。
@@ -64,6 +104,18 @@ D:\robot_arm\
 ├── AGENTS.md                   # 协作规则、Sim-First 路线 A 边界与工程原则
 ├── PROGRESS.md                 # 本文件：唯一进度真相源与新对话交接入口
 ├── README.md                   # 完整终端启动、标定、真机演示与仿真复现手册
+├── rua_arm/                    # RUA v2：纯Python typed-job引擎/HTTP server、零GT SoM感知、颜色分区仿真、VLM约束解码闭环、Stage 4真机后端与测试（39/39）
+│   ├── README.md               # 路线定型证据、RUA v2架构、实测对照数据与方案B复现命令
+│   ├── protocol.py             # Pydantic v2 typed-job契约（含ToolMode/SceneMarkModel）、观察白名单与预算追踪器
+│   ├── perception.py           # 零GT原始RGB Set-of-Mark物体/色区检测、放置偏移估计与顶面亮区PCA抓取角估计（~4.3 ms CPU）
+│   ├── runtime.py              # 非特权MuJoCo后端(EGL actor/空桌标定/逆投影)、typed-job引擎、safe_rehome_backend、SQLite账本、HTTP server/client
+│   ├── real_backend.py         # Stage 4 真机RUA v2后端(SO101Arm+DualCameraRig)、真实木桌CIELAB SoM检测、零力矩干跑与单物抓取CLI
+│   ├── sorting_env.py          # 非侵入式SO101SortingEnv、3D->2D投影轮廓/无接触/0.5s稳态评分与套件校验器
+│   ├── sorting_suite.json      # 冻结分类套件（dev 3000..3099 + eval 4000..4099，含SHA-256哈希）
+│   ├── agent_loop.py           # RUA v2高层SoM约束解码(structured_outputs.choice)与低层双模式闭环、ACT v3隔离技能、在线偏置重试与断点续跑评测器
+│   ├── test_rua.py             # Stage 1–4与RUA v2全量单元与集成测试（39/39通过）
+│   ├── preflight.py            # 本机环境/双RGB预检与Colab净室打包工具（--pack-colab-bundle [--include-act]）
+│   └── colab_rua_vlm.ipynb     # RUA v2一体化Colab Pro评测与Stage 4真机鉴权隧道Notebook（vLLM+Gate 1/2+Drive断点+Cell 7隧道）
 ├── SO-ARM101_项目技术汇报.docx   # 图文精简版全流程工作汇报（Word）
 ├── run_real_act.py             # Stage 4 真机闭环抓取主程序（Gemini / 点选 / 干跑 / 自动轻放）
 ├── sim_env.py                  # Stage 1–4 统一 MuJoCo SO-101 数字孪生 + 1:1 腕部特写 + 白臂/色彩/相机 DR
@@ -137,6 +189,104 @@ D:\robot_arm\
 ---
 
 ## 交接日志
+
+### 2026-12-20（Colab GPU 真实开源 VLM `sort_ctrl_v2` 冻结 100 场 Color Sorting `eval` 达标收官：`94/100 (94.0%)` / 逐物 `97.67%` / `0` 步数耗尽 / `0` API 错）
+
+- **Colab GPU `Qwen/Qwen3-VL-8B-Instruct`（`high_som_v3` + `sort_ctrl_v2` + `hybrid_act_skill`）正式复测结果**：
+  - **Gate 2 开发集**（`gate2_dev_sort_Qwen_Qwen3-VL-8B-Instruct_hlv3_sc2_hybrid.json`，`dev_000..009`）：**`10/10 (100.0%)`**（`infra_errs=0`）；
+  - **冻结 100 场 `eval`**（`eval_sort_100_Qwen_Qwen3-VL-8B-Instruct_hlv3_sc2_hybrid.json`，`run_id=sort-eval-9038a054`，`suite_sha256=f6c92d4add40ecaf8cc3d8bf54e43fa9451b18cfc5e0d55f1d6ce53a8ee7c144`）：**`100/100` 完整评估**（`not_run=0`、`suite_complete=true`）、**整场成功 `94/100 (94.0%)`**（较旧版 `69/100` 净增 `+25%`）、**逐物准确率 `97.67%`**（较 `83.50%` 净增 `+14.17%`）、`p50_wall_clock_s=17.377 s`、`p95_wall_clock_s=33.57 s`、`p50_physics_steps=503.0`、`p95_physics_steps=987.6`、`total_model_requests=737`、`total_input_tokens=202,858`、`total_output_tokens=2,750`、`act_skill_invocations=298`、`total_recovery_attempts=146`；
+  - 失利仅 6 场：`physical_failure=5`（`eval_022/025/037/040/073`，逐物分均 `0.50–0.67`）+ `max_requests_exhausted=1`（`eval_079`，`acc=0.67`），**`step_budget_exhausted=0`、`api_error=0`、`transport_error=0`**。至此 RUA v2 仿真冻结 `100+100` 双基准全部高分越过 `≥90%` 验收线（Pick S4 **`97/100`** + Color Sorting **`94/100`**）。
+
+### 2026-12-20（选项 B · `sort_ctrl_v2` 双 Codex 交叉审查攻关：全量 100 场 `dev` `92/100` 含 50 场盲测 `46/50`、`57/57` 全通、重打 Colab 净室包）
+
+- **Codex #1 (`codex`) ↔ Codex #2 (`codex_2`) 四轮交叉审查与根因突破**：
+  - Round 1（并行取证与第一性原理审计）：Codex #1 在 `dev_000..049` 跑出基线 `40/50 (80.0%)`（最终全对 `38/50`、误重试 `47/72` 占 65%、绿块重抓 12/19 失败、ACT 红/绿块仅 `57.7%/75.6%`）；Codex #2 数学证明红区 `jaw_yaw_deg=0` 致红块旋转 `~38°` 丢失 `6.2 mm` 余量、肩轴 `(38.8353, 0)` 下 Cartesian 跨区传递劣于 Polar、硬编码 `16 mm` 视差致蓝柱 `-4.82 mm`（实测 `-5.27 mm`）偏差。
+  - Round 2（交叉审查与零 GT 原型验证）：Codex #1 定位 EdgeSAM 点提示合并绿块与绿垫（加 SoM `InitialPrompt.box_xyxy` 后 37 绿块最大漂移 `0.66 px`，6 场失败首抓 `0/6 → 6/6`）；Codex #2 用 49 帧配对回放验证世界轴对齐（`36/49 → 44/49`）、免高度视差比轮廓验收（`MAE 4.06 → 1.78 mm`、误重试 `50% → 2.8%`）、短轴 38% 重抓（绿块 `5/14 → 14/14`）与 `0.25/8 mm` 阻尼（联合 `48/49`），并实证否决低空腕摄叠加（`33/36 → 31/36` NO-GO）。
+  - Step 3（Codex #1 实现与 `dev_000..049` 配对 A/B）：`40/50 (80.0%) → P0 Cartesian 43/50 (86.0%) → P0 + Polar 46/50 (92.0%)`（最终全对 `46/50`、逐物 `96.0%`、误重试 `7/20`、均耗 `530.6` 步、21/21 空抓早退零误截断）。
+  - Step 4（Codex #2 独立对抗审查 + `dev_050..099` 50 场盲测）：全程 `--use-http` 独立盲测达成 **`46/50 (92.0%)` / 逐物 `96.0%` / 双物 `25/25 (100%)`**（与 `dev_000..049` 零过拟合衰减）；Pick S4 `1000..1009` `10/10` 且 1,021 步关节命令哈希逐帧一致；同步排查出 6 项 Major（M1 跨区 Polar 局部重抓/重放坐标系对齐、M2 `_aligned_roll` 补全抬升 IK/工作区校验、M3 遮挡区边界缓存与 `margin_reliable` 门控、M4 未发现色区防早退与 `10 mm` 位移复核、M5 `sorting_controller_version="sort_ctrl_v2"` + Notebook `hlv3_sc2` 断点隔离、M6 `move_pose` 与零落地丢件检测）并全部完成原地修复与单测覆盖（另在文档明确 C1 既有空桌 `plane_abc` 标定边界）。
+- **最终新鲜验证与净室打包**：`rua_arm/test_rua.py` **36/36 OK** + 根目录 **21/21 OK** = **57/57 全通**，`sorting_env.py` 校验与 `--smoke-sim` PASS，`colab_rua_vlm.ipynb` 6/6 编译通过；M1–M6 修复后 HTTP 抽检 `dev_000..009` **`9/10 (90.0%)`**、`dev_050..059` `8/10` 零回归；净室包重打包完成：`rua_arm_colab_bundle_with_act.tar.gz`（`188.98 MiB`, `sha256=4ec446e96d328aaa39e6018839b40d1766d92ac1275141b4168635cb63f8a7c9`）与 `_light.tar.gz`（`6.673 MiB`, `sha256=81b43dcefc34bcdf55acca900224c12934f434d5f47f83be33f9f324046aed04`）；根目录业务 Python 0 改动，冻结 `eval 4000..4099` 全程未触碰，待 Colab GPU 正式复跑。
+
+### 2026-12-20（Colab 真实开源 VLM 冻结 100 场 Color Sorting `eval` 验收完成：`69/100` 整场 / `83.5%` 逐物，0 API 错）
+
+- **Colab `Qwen/Qwen3-VL-8B-Instruct` 冻结 100 场 Color Sorting `eval`（`seeds 4000..4099`，`high_som_v3` + `hybrid_act_skill`）**：
+  - 产物：`eval_sort_100_Qwen_Qwen3-VL-8B-Instruct_hlv3_hybrid.json`（`run_id=sort-eval-0027f6d4`，`suite_sha256=f6c92d4add40ecaf8cc3d8bf54e43fa9451b18cfc5e0d55f1d6ce53a8ee7c144`）；
+  - 核心实测指标：**`100/100` 完整评估**（`not_run=0`、`suite_complete=true`）、**整场通过 `69/100 (69.0%)`**、**逐物准确率 `83.50%`**、`p50_wall_clock_s=15.745 s`、`p95_wall_clock_s=33.086 s`、`p50_physics_steps=679.0`、`p95_physics_steps=1200.0`、`total_model_requests=805`、`total_input_tokens=222,919`（~2,229 tok/场）、`total_output_tokens=3,048`、`act_skill_invocations=327`、`total_recovery_attempts=342`；
+  - 失利构成：`physical_failure=16`、`step_budget_exhausted=14`、`max_requests_exhausted=1`，**`api_error=0` / `transport_error=0`**。较 RUA v1（Colab T4 `Qwen3-VL-4B` `0/41 = 0.0%`、上下文溢出）实现 0→69% 整场与 83.5% 逐物闭环突破，但距 `≥90%` 整场目标仍有 `21%` 物理执行差距；待用户补充贴回同步运行的 `eval_pick_100_Qwen_Qwen3-VL-8B-Instruct_hlv3_hybrid.json` 摘要。
+
+### 2026-12-19（Colab T4 `high_som_v3` 实测 Dev Pick `10/10` 全 2 轮 + Sorting `6/10` 零规划错 + 物理执行精调至 30 场 `86.7%` / 40 场 `80.0%`）
+
+- **Colab T4 真实 VLM `high_som_v3` 复测结果（`Qwen/Qwen3-VL-4B-Instruct`, `hybrid_act_skill`）**：
+  - **Dev Pick S4（`1000..1009`）**：**`10/10 (100.0%)`**，全部 10 题 **2 轮完成**（`total_model_requests=20`、`total_input_tokens=4,628` 仅 ~463 tok/集、`p50=8.88 s`、`0` 错），已过 Gate 2；
+  - **Dev Color Sorting（`3000..3009`）**：由 v2 的 `0/10` 跃升至 **`6/10 (60.0%)` / 逐物 `83.33%`**（0 API 错 / 0 死循环），逐场 trace 证实 4B 实现 **100% 零语义/配色失误**，4 场失利均为底层放置精度与步数瓶颈。
+- **Sorting 底层物理执行 A/B 实证与精调**：
+  - 对照实验排除 `place_yaw=90°` + 激进偏置（30 场 `19/30`）与空中前/腕摄伺服（持物近距遮挡与高空视差引入 `10–20 mm` 偏移，30 场 `19/30`）；
+  - 落地 4 项精简零 GT 改进：(1) `pick retry` 失手不提前删 `som.placed`；(2) `prepare()` 优先排列出生区未动过物体；(3) 无阴影高饱和 `estimate_placed_object_offset_mm` + 保守全局 `bias`（`0.55/0.35`, 后续 `>20 mm` 边缘误抓离群屏蔽）+ 独立单次 `retry_place_xy`（`0.85`, 上限 `16 mm`）；(4) 贴桌轻放（`18 mm`）+ 半速松爪（`speed_scale=0.5`）+ 高阶分类步数上限 `1200`。保持 `PROMPT_VERSION_HIGH="high_som_v3"` 以兼容已跑 Pick 断点。
+- **新鲜全量验证与净室重打包**：
+  - 零 GT 纯提示词客户端基准：`dev_000..029`（30 场）**`26/30 (86.7%)` / 逐物 `94.44%` / `p50=668 步`**（`dev_000..009` **`8/10 = 80.0% / 93.33%`**、`dev_010..029` **`18/20 = 90.0%`**）；未看过盲测 `dev_030..039`（10 场真实 HTTP）`6/10 (60.0% / 71.67%)`；**40 场合计 `32/40 (80.0%)` / 逐物 `88.75%`**；
+  - `rua_arm/test_rua.py` **27/27 OK** + 根目录 **21/21 OK** = **48/48 全通**，`sorting_env.py` 与 `--smoke-sim` PASS，`colab_rua_vlm.ipynb` 6/6 编译通过；
+  - 净室包重打包审计通过：`rua_arm_colab_bundle_with_act.tar.gz`（`188.97 MiB`, 43 文件, `sha256=ddc8537bda040379c512030684cf15a8a802cb96227963fe0b8bb2e27c604159`）与 `_light.tar.gz`（`6.66 MiB`, 37 文件, `sha256=08273be7d30d622fc39864b7f95b166bc8ace86bbb0e68e0f83b852e8ed17554`）。
+
+### 2026-12-19（Colab T4 实测 Dev Pick S4 `10/10 = 100%` + `high_som_v3` 根治 Sorting `observe` 死循环与 `Z2` 抬升拒单）
+
+- **Colab T4 真实 VLM Gate 2 首跑结果（`Qwen/Qwen3-VL-4B-Instruct`, `high_som_v2`, `hybrid_act_skill`）**：
+  - **Dev Pick S4（`1000..1009`）**：**`10/10 (100.0%)`**（`within_160_steps=10/10`，`p50=8.67s`，`p50=101.5 步`，总输入 `7,830 tokens`，0 API 错），较 v1（`2/100 = 2.0%`）实现质变突破；
+  - **Dev Color Sorting（`3000..3009`）**：`0/10`（9 场 `max_requests_exhausted` + 1 场 `step_budget_exhausted`），Gate 2 硬闸门成功拦截 Cell 5 避免浪费 CU。
+- **实锤 trace 诊断与 `high_som_v3` 定向修复**：
+  1. `observe` 死循环根治：无状态 + `temperature=0` 下调用 `observe` 画面与提示词字节不变导致必循环；`agent_loop.py` 改为仅 `grip=="uncertain"` 或空桌首次允许 `observe`，Pick 与 Sorting 常规轮次移除 `observe` 陷阱；
+  2. 零 GT 工作记忆 `held_color`：`grip=="held"` 时透传 `perception.py` 识别的 `held_color` 及对应目标色区提示；`grip=="empty"` 时显式区分 `Unsorted objects` 与 `Zones`，未分拣完前禁早退 `finish`（`turn>=10` 保底），仅颜色匹配落区写入 `placed` 且安全移除；
+  3. `Z2` 内圈重抓 IK 拒单根治：实测 `dev_001` Step 3 `MoveRelativeStep(dz_mm=65)` 在 `x≈150 mm` 直抬到 `z=81.8 mm` 触发 422 不可达；将内圈（`R<186/190 mm`）几何抓取侧转护栏放宽至 `186 mm`、抬升/悬停收为 `48/62 mm`，并记录拒单翻角；
+  4. `colab_rua_vlm.ipynb` 切换 `MODE_TAG="hlv3"` 防旧日志版本冲突，Gate 2 门槛拆分为 `GATE2_PICK_MIN_RATE=0.80` / `GATE2_SORT_MIN_RATE=0.70`。
+- **新鲜验证与净室重打包**：`rua_arm/test_rua.py` **27/27 OK** + 根目录 **21/21 OK** = **48/48 全通**，`sorting_env.py` 与 `--smoke-sim` PASS，`colab_rua_vlm.ipynb` 6/6 编译通过；纯提示词零 GT 模拟客户端在 S4 HTTP Sorting `dev_000..009` 实测 **`7/10`（逐物 `86.67%`、`dev_001` 零 IK 拒单）**；净室包重打包审计通过：`rua_arm_colab_bundle_with_act.tar.gz`（`188.97 MiB`, `sha256=ab90002803b5b8efe0cee95c224f3c7426cea13d203bab991a167fc7d6e9cc80`）与 `_light.tar.gz`（`6.66 MiB`, `sha256=2b195564bba9506376ba52dd7b8003dda2b453db098f98394840ef924abe73e6`）。
+
+### 2026-12-18（RUA v2 架构重铸：零 GT SoM 感知、vLLM 约束解码、S4 物理根因突破、第四轮 CodeBuddy 审阅与 48/48 全量验证）
+
+- **v1 Colab T4 首跑复盘与决策**：用户在 Colab T4 上跑通了 v1 全套流程（验证 All-in-Colab vLLM + MuJoCo EGL + Drive 原子断点零故障），完成 Pick S4 `100/100`（669 次请求仅 1 次 `api_error`）与 Sorting `41/100`；但 `Qwen3-VL-4B` + `low_level` + `geometric_only` 仅得 Pick **`2/100 (2.0%)`**、Sorting **`0/41`**（第 10–12 轮撞 `8192` 上下文上限）。随即停跑止损，由 Codex #1（感知与定位实测）与 Codex #2（协议与上下文量化审计）并行攻关并实现 **RUA v2**。
+- **RUA v2 核心工程落地**：
+  1. **零 GT 原始 RGB SoM 感知（`rua_arm/perception.py` + `runtime.py`）**：JPEG 编码前在原始前摄帧上基于空桌标定差分检测物体与彩色分区（`~4.3 ms/帧` CPU），全套 100 题 S4 Pick 目标召回 **`100/100`**、全物 **`252/252`**（0 误检，`P50/P95=3.51/7.88 mm`），Sorting `dev` 30 场物体 **`75/75`**、色区 **`90/90`**（0 误检），新增纯 RGB 顶面亮区 PCA 抓取角估计（`green_block` 误差 `1.4°–6.8°`）与同色放置偏移检测；`runtime.py` 补齐 `table_xy_m_to_pixel_norm` 往返投影（误差 `<0.02 mm`）及低位抬升 IK 失败安全拒绝。
+  2. **无状态约束解码与 S4 物理攻关（`protocol.py` + `agent_loop.py`）**：新增 `--tool-mode high_level` 与 `OpenAICompatibleModelClient.generate_choice`（vLLM `structured_outputs.choice`，整集 token 从 `118k` 压至 `~3.1k` 压缩 `38×`，从词表采样层根绝 JSON/XML 语法错与上下文溢出）；攻克 4 项 S4 物理失败根因：(a) `act_pick_skill` 需先下探再验证阻力闭合并持举锁存防空爪误报/末段早松；(b) `_SomState.recenter` 改为干净 Home-vs-Home 对比与 `0.55` 阻尼（`err_mm<=30 mm` 离群保护）+ 单次几何纠偏重试；(c) `place_steps` 切至随桌倾斜 `MovePixelStep(object_height_mm=0)`；(d) ACT 失手自动回退几何抓取 + PCA 抓取角 + 底座径向 `R<174 mm` 侧转 `±90°` 护栏 + 抬升后开度防滑脱校验。
+  3. **Colab Notebook 与环境隔离（`colab_rua_vlm.ipynb`）**：针对 Colab 系统 Python 3.13 + `vllm` 与 `lerobot==0.7.0` 依赖冲突，使用 `uv` 建独立 Python 3.12 环境（`/content/rua_venv`）专跑 `agent_loop.py`；默认启用 `TOOL_MODE="high_level"` + `INCLUDE_ACT=True`；新增 **Gate 1** 多模态 `structured_outputs.choice` 探活（Cell 3）、**Gate 2** 隔离开发集 10+10（`--dev-pick 1000..1009` + Sorting `dev 3000..3009`，Cell 4）与 Cell 5 硬准入校验（含 `tool_mode`/`tool_profile` 一致性核验）。
+- **本机 WSL2 Oracle-ID 物理上限实测（零 GT 进引擎/感知；非 Colab 真实 VLM 分数）**：
+  - Pick S4（20 已见 `2000..2019` + 10 未见 `2080..2089`，`high_level + hybrid_act_skill`）：**`30/30 (100.0%)`**（`within_160_steps=30/30`，全 2 轮）；
+  - Color Sorting `dev`（30 场无偏 `3000..3029`）：**`24/30 (80.0%)`** 整场通过、**`89.44%`** 逐物准确率（`p50=579 步`）；第四轮审阅修复后经真实回环 HTTP 复测 `dev_000..009` 达 **`8/10 (80.0%)`** 整场（`dev_000..004` 5/5）、**`93.33%`** 逐物准确率（`p50=612 步`）。
+- **CodeBuddy (`minimax-m4`) 第四轮只读对抗审查全闭环**：发现 0 Critical、4 Major（M1 `uncertain` 禁 `rehome` 且仅 `empty` 时开爪、M2 `recenter` 离群 `>30 mm` 保护与直接单测、M3 `SO101SortingEnv` SoM 实测断言、M4 `--job-wait-timeout-s` 升至 `120s` 并透传 `RuaHttpClient`）与 8 Minor（m1 `leak_guard_violation` 单集兜底、m2 `_execute_job` 局部变量初始化、m3 按色/近邻稳定缓存区号、m4 排除已稳居中归位物体防重复抓取、m6/m7 Notebook 准入与 token 上限、m8 移除 `reset_episode` 冗余双校准；m5 经 30 场实测保留 `bias` 补偿几何抓取）。全部修复并新增 3 组测试（含端到端 HTTP `generate_choice` 分类闭环）。
+- **新鲜全量验证与净室打包**：`rua_arm/test_rua.py` **27/27 OK** + 根目录 `test_sim.py` & `test_calibrate.py` **21/21 OK**（合计 **48/48 全通**），`sorting_env.py` SHA-256 校验通过，`--smoke-sim` PASS，`colab_rua_vlm.ipynb` 6/6 编译通过；打包并审计 `logs/rua_arm/rua_arm_colab_bundle_with_act.tar.gz`（`188.97 MiB`, 43 文件, `sha256=ebafa78d41164132780c38de9c5ea66f2119ef18f42b40a377db90a479c80a2b`）与 `logs/rua_arm/rua_arm_colab_bundle_light.tar.gz`（`6.66 MiB`, 37 文件, `sha256=94b83da2328743460cd29bbef3fdf57df15322390bdce4dd6e1943f242b772e6`），根目录业务代码 0 修改。
+
+### 2026-12-16（方案 B 落地：OpenAI 兼容开源 VLM 客户端、原子断点续跑、Colab 净室打包与三轮审阅收口）
+
+- **架构决策与并行实现**：用户确定采用零额外 API 费用的 **方案 B（3×200 CU Colab Pro 开源 VLM）**，并指出 Colab GPU 需要抢卡。采用 **All-in-Colab 本地 vLLM + MuJoCo EGL 闭环 + Google Drive 逐集断点续跑**（无内网穿透延迟/断连风险，T4 自动选 `Qwen/Qwen3-VL-4B-Instruct`，L4/A100 自动选 `Qwen/Qwen3-VL-8B-Instruct`，同接口亦可切换 `Fast-RUA-4B/9B-SFT` 或挂载远程隧道用于 Stage 4 真机）。A1 在 `agent_loop.py` 实现零新增依赖的 `OpenAICompatibleModelClient` 与 `--resume-file`；A3 并行扩展 `preflight.py` 净室打包并构建一体化 `colab_rua_vlm.ipynb`（替代旧 `colab_probe.ipynb`）。
+- **CodeBuddy (`minimax-m4`) 第三轮只读对抗审阅全修复**：定位并逐项修复全部 3 项 Critical（C1 发包前裁剪旧图避免第 3 轮 6 图撞 vLLM 400；C2 `fsync` 原子落盘与损坏检查点清晰报错；C3 `max_retries_exhausted` 归类修正与连续 3 集基础设施错误熔断）及全部 Major（检查点校验 `model`/`allow_recovery`/`annotate_images`、Cell 4 文件名带 `SAFE_MODEL`、T4 `--openai-timeout-s 600`、`max-model-len` 提至 `16384/32768`、Cell 2 `filter="data"` + `isdev/isfifo` + `.sha256` 校验、跳过 `cv2` 重装、`preflight.py` 剔除 `train_config.json` 并递归扫描 ACT JSON、强化 M9/M10 真实裁剪与 503 回滚断言）。
+- **产物与最终验证**：已生成可直接上传 Google Drive 的净室包 `logs/rua_arm/rua_arm_colab_bundle_light.tar.gz` 与 `logs/rua_arm/rua_arm_colab_bundle_with_act.tar.gz`（含 `.sha256`）；`colab_rua_vlm.ipynb` 全 6 个代码单元通过 `ast.parse + compile`；`rua_arm/test_rua.py` **19/19 OK** + `sorting_env.py` 校验通过 + `--smoke-sim` PASS + 根目录 `test_sim.py` & `test_calibrate.py` **21/21 OK**（合计 **40/40 全通**），根目录业务代码 0 修改。
+
+### 2026-12-16（Stage 3 引擎优化、第二轮 CodeBuddy 审阅收口与云端 `geometric_only` vs `hybrid_act_skill` 实测对照）
+
+- **Stage 3 引擎与代理循环升级**：用户确认三区分类布局后，A1 与 A3 并行落地 Stage 3 优化：`protocol.py` + `runtime.py` 新增 `MoveRelativeStep`（零横向偏置垂直抬升、禁止空步/隐式开爪、强校验 `workspace_bounds_mm()` 防底座自撞）、抬升后自动 **6 帧物理稳持**、跨 Job 夹紧持久化（`stop`/`cancel`/`disable`/`clear_fault` 清空防残留）、搬运模式连续 `mid_x` 补偿（消除 `0.18` 阈值 14.1 mm 阶跃）、S4 14 帧三连稳态 `stopped_short` 检测及先抬后回零 `safe_rehome_backend`；`agent_loop.py` 新增非特权 2D 前摄 `640×480` `0..1000` 网格叠加、多物 ACT v3 安全先抬回零、`--no-recovery` / `--no-annotate` 消融与预算 CLI 选项。
+- **CodeBuddy (`minimax-m4`) 第二轮只读对抗审阅全修复**：定位并逐项修复全部 12 项问题（含 1 项 Critical：ACT v3 预抓回零缺先抬与桌面碰撞护栏及预算耗尽误报 `COMPLETED`；5 项 Major：`stop` 未清夹爪缓存、准入/执行搬运偏置分歧、`move_relative` 忽略 `gripper_opening` 捕获中心、`move_relative` 绕过 `workspace_bounds_mm()` 可撞底座、`0.18` 搬运偏置 14.1 mm 跳变；6 项 Minor），全部由 `test_rua.py` 新增回归测试锁定。
+- **云端实测诊断与根因突破**：首轮 `geometric_only` 实测（`logs/rua_arm/stage3_dev/pick_geom/pick-a0ecbe7d29.json`）暴露两个硬事实：(1) 前摄网格首轮读取 `(y=470, x=440)` 投影精度已达 **7.3 mm**，但腕部 `"center = jaw align"` 中心十字准星误导模型偏离 +25 mm 撞上积木顶面；(2) `.env` 单密钥在 Free Tier 除 `5 RPM` 外还受 **`20 RPD`** 日限。随即移除误导性腕部中心十字准星并收紧 1-batch 几何抓取提示词（同时顺手修复瞬态重试成功后 `error` 字段残留旧报错）。
+- **云端 S4 `ep=1` (`red_cube`) 实测对照双胜（本地回环 HTTP）**：
+  - `geometric_only`（`logs/rua_arm/stage3_dev/pick_geom_v2/pick-2f70efa420.json`）：**1/1 零样本 PASS**（`zero_shot_claim_valid=true`、**2 轮 / 49 物理步 / 6.49 cm 抬升 / 13,261 输入 token / 30.4 s**，较优化前 9 轮 73.1k token FAIL 提效 5.5×）；
+  - `hybrid_act_skill`（`logs/rua_arm/stage3_dev/pick_hybrid/pick-2d8f65b633.json`）：**1/1 PASS**（`zero_shot_claim_valid=false`、`act_skill_invocations=1`、**2 轮 / 95 物理步 / 6.60 cm 抬升 / 12,792 输入 token / 17.7 s**）；
+  - 随后的 `sort_hybrid` `dev_000` 试跑（`sort-dev-c849d077.json`）在 Turn 1 干净命中 `20 RPD` 日限并按全分母规则记为 `rate_limited`。
+- **多密钥故障转移与 Color Sorting 闭环突破**：在 `.env` 配置用户提供的 3 个 Gemini 密钥并实现 `GeminiGenAIClient` 对 `429 PerDay` 与 `402` 预付耗尽的自动顺序切换（绝不泄露密钥、绝不重放已提交动作）。针对首轮 `sort_hybrid_v2`（`sort-dev-e2968bfb.json`，5/5 物体成功抓放到区但 4/5 因平面视差 `object_height_mm=25` 或 S4 `±2°` 关节零偏压边 `1.5 mm` 判错，`acc=0.25`）做定向优化（目标区强制 `object_height_mm=0`、`z=20 mm` 轻放、像素空间闭环居中自纠），复跑 `sort_hybrid_v3`（`sort-dev-ee0e0c26.json`）实现实放 **4/4 (100%) 全部精准落区**：`dev_000` 双物 6 轮 **100% 整场通过**（0.5s 稳态达标，`red_cube` 误差 4.2 mm），`dev_001` 三物前两物均正中靶心（`green_block` 误差 3.7 mm / 1.8 mm），第 3 物启动前 Key #1 已无缝切换至 Key #2 并遇 Key #2 `402` 预付额度耗尽中止。
+- **最终新鲜验证**：`rua_arm/test_rua.py` **17/17 OK** + `sorting_env.py` SHA-256 校验通过 + `--smoke-sim` PASS + 根目录 `test_sim.py` & `test_calibrate.py` **21/21 OK**（合计 **38/38 全通**）；`git status` 确认根目录既有代码 0 改动、`.env` 严格忽略不入库。
+
+### 2026-12-15（接续 Codex：Stage 1 typed-job HTTP 引擎 + Stage 2 抓取/分类评测底座落地、CodeBuddy 对抗审查修复与云端首跑）
+
+- **多 agent 协同与路线定型**：接替额度耗尽的 Codex，由 A1 主协调并行调度 A2（Hebbian 源码与协议深查）、A3（现有仿真/运动学/评测接口审计）。A2 实查确认 Hebbian 上游预编译 wheel 需 `glibc≥2.39`、`hebbian-rua-media` 依赖 Ubuntu 22.04 源缺失的 `clang-21` 与 `libwebrtc.a`、586 crate 源码编译耗时占盘且 `SimPlantContract` 缺 reset RPC/耦合上游 URDF；遂定型为在 `rua_arm/` 实现零新增依赖的纯 Python Hebbian 控制模型引擎，直接对接现有 Menagerie `sim_env.py` + `SO101Kinematics` + `TablePinholeModel`。
+- **并行实现与冻结几何**：实测 SO-101 顶视 IK 全域包络，锁定 3 个 `<1 mm` 误差且前摄完全可见的彩色目标区（`red/green/blue_zone` 位于 `X=0.175, Y=+0.105/0/-0.105`，`6.4×6.4 cm`）与出生区（`X∈[0.232,0.258], Y∈[-0.066,0.066]`）。A1 编写 `protocol.py`、`agent_loop.py`、`test_rua.py`，A2 实现 `runtime.py`，A3 实现 `sorting_env.py` 并生成 SHA-256 校验的 `sorting_suite.json`（`f6c92d4add40ecaf8cc3d8bf54e43fa9451b18cfc5e0d55f1d6ce53a8ee7c144`）。
+- **CodeBuddy (`minimax-m4`) 独立对抗审查与修复**：按用户要求切换 CodeBuddy 至 `minimax-m4` 完成只读审查，定位并全部修复 4 项 Critical（C1 `lift_m`→`lift_cm` 键名修复、C2 `make_act_v3_skill_runner` 3 返回值 `load_policy` 与 2 元组 `bridge.update` 对齐、C3 `reset_episode` 置于场景重置前并安全 join、C4 捕获 `transport_error` 保全分母）及多项 Major/Minor（`obs_seq` 绑定、原子化 `capture_snapshot` 帧新鲜度校验、`disable` 真清零 MuJoCo 增益、锁外 IK 校验、`cancel_job` 防误杀、三帧夹爪稳态防误报、按状态码分类 API 错误、CLI 默认只读校验冻结集、补上 ACT 技能下探武装保护）。
+- **新鲜全量验证**：`rua_arm/test_rua.py` **14/14 OK**（含真实 ACT v3 技能隔离与 GenAI 线级防泄漏断言）、`sorting_env.py` 校验通过、`agent_loop.py --smoke-sim` PASS（3.21s）、根目录 `test_sim.py` + `test_calibrate.py` **21/21 OK**（总计 **35/35 全通**），根目录业务代码 0 改动。
+- **真实云端 Gemini 闭环首跑（`logs/rua_arm/live_smoke/pick-e71d810054.json`）**：以 `--min-request-interval-s 13.0` 适配实测 Free Tier `5 RPM`，在全套 S4 扰动 `ep=1`（`red_cube`）经回环 HTTP server 跑完 9 轮（0 次 429、输入 `73,082` 其中缓存 `7,734`、输出 `728` + 思考 `974` tokens、耗时 `109.05 s`、74 物理步）。Gemini 自主完成视觉定位、`preview_pose`、422 不可达自动降高恢复，实抓并抬起方块至 **`4.72 cm`**（夹爪锁定 `18.4%`），因末段仅高举不足 6 帧便调用 `finish`，独立评分器严格判为 `physical_failure`；trace 已完整留档，直接指明 Stage 3 首轮优化方向（消除开爪 `mid_x` 与闭爪抬升切换的水平偏移 + 抬升稳持控制）。
+
+### 2026-12-15（RUA 调研、资源确认与本机仿真预检）
+
+- 用户确认新目录 `rua_arm/`，授权自主选路线、考虑未来开源；三个Google AI Pro账号各200 CU；首批任务为现有积木/圆柱抓取及按颜色物理分区。
+- 实际调用 Antigravity A1/A2/A3 分别研究开源论文、云资源和本机接口，三个任务已返回；CodeBuddy独立复核已完成。Codex负责交叉核对、文件整合和本机验证。工作流与provider标识记录在 `rua_arm/README.md`，不将CLI订阅当成模型API额度。
+- 官方证据覆盖 Hebbian RUA、OpenRUA、uni-robot-agent、Fast-RUA，记录四仓HEAD；首选SO101 typed-job+云端Gemini路线。确认Hebbian wheel需glibc≥2.39，本机2.35不兼容；未安装Rust/Clang21或更改WSL。Fast-RUA支持远程GPU及双RGB三角化，不能写成必需本地独显/深度相机；完整官方后训练超出目前单卡Colab方案。
+- 新增 `rua_arm/preflight.py`：本机WSL实际执行退出0，MuJoCo物理步进、有限关节反馈、front/wrist两路320×240 RGB通过，双图已目视核验；结果在已忽略的 `logs/rua_arm/preflight/`。这不是抓取/分类成功率。
+- 新增 `rua_arm/colab_probe.ipynb`：Python语法/JSON解析通过，全部3个代码单元在本地CPU顺序执行通过，200/5预算示例验证为40小时；临时输出已清理。未在Colab登录运行、未获配GPU、未下载模型，nbformat未安装未执行其schema校验。
+- `git diff --check`通过；运行JSON/图片以及新目录中的`.env`/`config.json`均被现有`.gitignore`覆盖。根目录仿真/真机核心代码保持不变；本轮未重跑历史21项回归、未调用Gemini或操作真机。
+- **复核收尾**：收紧结论为“现有MuJoCo/RGB可用，Hebbian server/SDK仍未验证”，明确server候选运行位置与构建/连通准入条件。分类开发seeds3000..3099、验收4000..4099、整场全对分母、0.5秒稳定阈值、API失败计分和单集资源上限已写成待实现清单；具体场景文件/评分器/真值隔离测试尚未落地，不宣称验收可运行。
+- **复核后的代码验证**：预检改为`planned_model_input_fields`和`model_loop=not_implemented`，不带`--sim`明确输出`NOT_RUN`；notebook手工费率改为`user_entered_cu_per_hour`并标来源，GPU查询故障可记录JSON，预算未输入显式标记。重新运行MuJoCo双摄通过；本地验证notebook正常流程、模拟GPU返回成功/失败/超时/格式错误、跳过预算及非法预算均通过。这些故障注入不算云端GPU实测。重复空标题在审查返回前已删除，复核当前文档未再出现。
 
 ### 2026-12-06（Stage 4 真机闭环全链路收官 + 代码审查清理 + README 与 Word 汇报交付）
 
