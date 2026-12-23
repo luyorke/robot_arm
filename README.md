@@ -1,28 +1,39 @@
-# SO-ARM101 零遥操作 Sim-to-Real 视觉语言闭环抓取系统
+# SO-ARM101 视觉抓取与分拣
 
-单台 **SO-ARM101 从臂**（无 Leader 主臂、无深度相机）+ 双普通 USB RGB 摄像头（前摄 + 腕摄），在本机无独显 CPU 上实现 **「自然语言指令 → 跨视角实时分割 → 闭环精准抓举」** 全流程。
+一台 SO-ARM101 从臂，两路普通 RGB 相机。前置相机观察整张桌面，腕部相机在夹爪接近物体时补充细节。项目从视觉语言模型（VLM）定位目标开始，比较 SmolVLA 和 ACT 抓取策略，再用 **Robot-Use Agent（RUA）** 组织抓取、放置与重试。
 
-- **技术架构（Sim-First · 零遥操作分层视觉提示闭环）**：
-  - **System 2（语义慢脑，每任务仅调用 1 次）**：`gemini-robotics-er-2-preview` 理解自然语言并输出目标像素与物高估计（亦支持 `--mode point` 本地零 API 像素点选）。
-  - **跨视角视觉提示桥（本机 CPU ~1.0 s）**：[visual_prompt_bridge.py](visual_prompt_bridge.py) 使用 `EdgeSAM-3x` ONNX 抠出前摄目标掩码 → 空桌标定视差反投 3D 坐标 → `SO101Kinematics` 正运动学刚体投影到腕部相机 → 色相不变阴影容忍分割 + 在线 3D 手眼自校正，全程 **0 仿真真值掩码**。
-  - **System 1（视觉运动快脑，本机 CPU ~180 ms/块）**：在 MuJoCo 数字孪生中零遥操作蒸馏出的 **Visual-Prompted ACT（ResNet-18, 51.6M, `chunk_size=32, replan_steps=32`）**，通过电光洋红视觉提示实时驱动 6 自由度机械臂完成「高悬停 → 腕部特写对准 → 垂直跨夹 → 稳举」。
+| [单物抓取 · 13 秒 MP4](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/pick.mp4) | [双物分拣 · 55 秒 MP4](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/sort.mp4) |
+| :---: | :---: |
+| [![白色机械臂抓起紫瓶并放回桌面](media/pick.gif)](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/pick.mp4) | [![紫瓶移至木桌，黑色物体移至白纸](media/sort.gif)](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/sort.mp4) |
 
----
+点击动图查看原速无声视频。左侧演示在干扰物之间抓起紫瓶并放回。右侧演示两区分拣，机械臂先把紫瓶从白纸移到木桌，再把黑色物体移到白纸上。
 
-## 核心实测成果一览
+## 从目标选择到动作执行
 
-| 阶段 / 方案 | 测试口径 | 成功率 | 本机 CPU 耗时 | 关键突破 |
-| --- | --- | --- | --- | --- |
-| Stage 1 · VLM 4A 规则基线 | MuJoCo S4 冻结 50 题 | `48.0%` | — | 定位出 16–29 mm 开环误差与闭眼下抓瓶颈 |
-| Stage 3 · SmolVLA v1 / v2 | MuJoCo S4 冻结 100 题 | `71.0% / 76.0%` | `13,990 ms/块` | 450M CPU 无法实时闭环；长条物大腕角卡在 65.1% |
-| Stage 3a · Visual-Prompted ACT v3 (GT 掩码) | MuJoCo S4 冻结 100 题 | **`97.0%`**（未见 `95%`） | `165.7 ms/块` | Hover-First + 1:1 腕部特写 + `replan=32` 整阶段规划 |
-| Stage 3b · EdgeSAM 跨视角（0 GT 掩码） | 标准 S4 / 真机孪生 2×100 题 | **`97.0% / 98.0%`** | `1,022–1,095 ms` | 对比真值掩码 0% 掉点，低于 1,600 ms 动作块窗口 |
-| Stage 3b · Gemini 自然语言全链路（仿真） | 标准 S4 全 8 类 + 真机孪生 | **`21/21 (100%)`** | 单次定位 ~5.5 s | 纯自然语言 0 GT 点 + 0 GT 掩码全胜 |
-| **Stage 4 · SO-ARM101 真机闭环实测** | 未见紫色圆柱（中心/右偏/裸桌多物自然语言） | **`3/3 (100%)`** | `~1.0 s/重规划` | **零真机训练数据、无 A4 垫裸木桌、紧邻干扰物下自然语言一发抓起 `5.4 cm`** |
+- **真机分拣** · [执行程序](rua_arm/real_backend.py) 根据颜色和桌面分区寻找可达的空位，按抓取、抬升、转运、释放的顺序执行。两区任务使用几何动作，规则可通过 `--sort-rules` 配置。
+- **语言抓取** · [目标定位](agent.py) 将语言指令转为目标点。[视觉提示桥](visual_prompt_bridge.py) 通过 EdgeSAM 分割、桌面标定和正运动学，把同一目标投影到腕部视角。[ACT](run_real_act.py) 根据双视角图像和关节状态预测动作序列。
+- **仿真评测** · [RUA 智能体](rua_arm/agent_loop.py) 从带编号的图像中选择目标和技能。[运行时](rua_arm/runtime.py) 校验请求和观测版本，防止重试时重复执行动作。任务结束后，独立评测器按物体实际位置判分。
 
----
+## MuJoCo 评测
 
-## 运行环境说明
+下表每项各测试 100 次。抓取使用固定的 S4 场景，颜色分拣要求红、绿、蓝三个物体全部进入对应区域并保持稳定。真机视频单独展示两区任务。
+
+| 任务 | 方法 | 成功次数 |
+| --- | --- | ---: |
+| 抓取 | SmolVLA v2 | 76 / 100 |
+| 抓取 | 视觉提示 ACT v3，EdgeSAM 掩码 | 97 / 100 |
+| 抓取 | RUA v2，Qwen3-VL-8B + ACT v3 技能 | **97 / 100** |
+| 三区分拣 | RUA v2，混合技能与 `sort_ctrl_v2` | **94 / 100 场** |
+
+**仿真与实机的差距** · 在真机上观察到宽瓶偏夹后，用三条空载轨迹[拟合关节柔度与死区](rua_arm/fit_tracking.py)，再将这些参数引入 [ACT v4 训练](rua_arm/act_v4.py)。在模拟实机参数的 Gate B 中，使用真值掩码的抓取成绩由 65/100 提升到 99/100。同一版模型在原 S4 测试中为 88/100，说明新策略仍需兼顾不同舵机特性。
+
+[RUA 评测与复现](rua_arm/README.md) · [分拣场景](rua_arm/sorting_suite.json) · [训练与实验记录](PROGRESS.md) · [ACT 运行指南](#act-运行指南)
+
+## ACT 运行指南
+
+以下命令用于 ACT 抓取。模型权重、相机配置和桌面标定依赖本机环境，需单独准备。RUA 真机分拣入口见 [real_backend.py](rua_arm/real_backend.py)。
+
+### 运行环境
 
 - **Windows 宿主机**：运行双 USB 摄像头 HTTP 桥（`uv run cameras.py --serve`）与 `usbipd` 串口透传。
 - **WSL2（Ubuntu 22.04）**：仓库路径 `/mnt/d/robot_arm`，Python 虚拟环境 `~/.venvs/robot_arm`（含 `mujoco`、`lerobot 0.7`、`onnxruntime`、`torch`、`google-genai`）。
@@ -33,7 +44,9 @@
 
 ---
 
-## 真机完整启动与演示操作指南（按顺序复制执行）
+## ACT 真机启动与演示
+
+以下相机编号、串口和代理端口是示例。首次运行前请完成本机标定，先用 `--dry-run` 检查目标和工作区。
 
 > **安全提醒**：上电演示前请确保机械臂周边净空、手部远离运动范围，并将 12V 电源排插/开关放在伸手可及处。不要在机械臂悬空时直接拔电（建议先轻托机械臂再断电）。
 
@@ -68,7 +81,7 @@ uv run cameras.py --serve
    sudo modprobe cdc_acm && sudo chmod 666 /dev/ttyACM0 && ls -l /dev/ttyACM0
    ```
 
-### 第 3 步：激活 WSL2 环境并做只读硬件体检（零力矩）
+### 第 3 步：激活 WSL2 环境并做只读硬件体检（只读）
 
 ```bash
 source ~/.venvs/robot_arm/bin/activate
@@ -80,7 +93,7 @@ python arm.py --diagnose
 
 ### 第 4 步：执行真机闭环抓取演示
 
-#### 方式 A（推荐展示）：自然语言全链路闭环（无需 A4 垫、支持多物体）
+#### 方式 A：自然语言全链路闭环（无需 A4 垫、支持多物体）
 
 将目标物体（及任意干扰物）放在裸木桌原工作区内（机械臂正前方约 `18–30 cm`、左右 `±10 cm`），切勿碰动前摄支架。
 
@@ -112,7 +125,7 @@ python arm.py --diagnose
    ```bash
    python cameras.py --test --bridge http://127.0.0.1:8765
    ```
-2. （可选）先做 **零力矩安全预演**，生成 `frames/real_act_dryrun.jpg` 检查双视角洋红掩码与 FK 绿色准星是否套准物体：
+2. 先做 **零力矩安全预演**，生成 `frames/real_act_dryrun.jpg` 检查双视角洋红掩码与 FK 绿色准星是否套准物体：
    ```bash
    python run_real_act.py --mode point --px 303 351 --height-cm 4.2 --dry-run
    ```
@@ -196,35 +209,6 @@ MUJOCO_GL=egl python collect_sim_data.py --episodes 600 --workers 4
 | --- | --- |
 | `/dev/ttyACM0: No such file or directory` | 管理员 PowerShell 重跑 `usbipd attach --wsl Ubuntu-22.04 --busid <ID>`，再到 WSL2 跑 `sudo modprobe cdc_acm && sudo chmod 666 /dev/ttyACM0`。 |
 | 相机画面黑屏或提示端口占用 | 确认没有重复开两个 `cameras.py --serve`；重插 USB 集线器后重跑 `uv run cameras.py --serve`（已内置 MJPG 降带宽协商与黑屏自动重连看门狗）。 |
-| Gemini 报错 `ConnectTimeout` 或 `429` | 超时请确认 WSL2 已设置 `HTTPS_PROXY`；`429` 表示免费 Key 触发每日 20 次上限，可等待次日刷新、换绑卡 Key 或切 `--mode point` 离线演示。 |
+| Gemini 报错 `ConnectTimeout` 或 `429` | 超时请确认 WSL2 已设置 `HTTPS_PROXY`；`429` 表示请求受配额限制，可等待次日刷新、换绑卡 Key 或切 `--mode point` 离线演示。 |
 | 抓取光滑圆柱或亮面耳机盒打滑 | 裸 3D 打印 PLA 爪面摩擦系数较低；在两只爪尖内侧各贴一小条电工胶带/医用胶布即可大幅提升静摩擦。 |
 | 舵机温度超过 `62°C` | 演示间隙避免持续悬空承重；扶稳机械臂后断开 12V 电源静置降温几分钟。 |
-
----
-
-## 仓库核心文件索引
-
-```text
-D:\robot_arm\
-├── README.md                    # 本文件：项目说明与终端操作/演示手册
-├── PROGRESS.md                  # 完整阶段进展、实测指标与交接日志
-├── AGENTS.md                    # 项目协作规则与安全底线
-├── SO-ARM101_项目技术汇报.docx    # 图文精简版全流程工作汇报（Word）
-├── run_real_act.py              # [Stage 4] 真机闭环抓取主程序（Gemini / 点选 / 干跑 / 自动释放）
-├── visual_prompt_bridge.py      # [Stage 3b/4] 零 GT 跨视角分割桥（EdgeSAM-3x + FK 投影 + 3D 自校正）
-├── sim_env.py                   # [Stage 1-3] MuJoCo SO-101 数字孪生 + 物理扰动与视觉域随机化
-├── collect_sim_data.py          # [Stage 2] 零遥操作 Hover-First 特权专家与 LeRobot 0.7 数据工厂
-├── eval_sim_policy.py           # [Stage 3] 100 题冻结评测器（支持 GT / EdgeSAM / Gemini / 真机孪生）
-├── eval_4a_sim.py               # [Stage 1] 4A 规则基线 250 次消融尸检脚本
-├── train_colab.ipynb            # [Stage 3] Colab Pro Visual-Prompted ACT 训练与评测 Notebook
-├── arm.py                       # [底层驱动] SO-101 安全控制层（桌高护栏、限位、防甩臂、串口锁）
-├── cameras.py                   # [底层驱动] Windows 双 USB 摄像头 MJPG HTTP 桥与黑屏看门狗
-├── kinematics.py                # [共用算法] SO-101 URDF 正逆解（误差 0.0032 mm）与针孔视差模型
-├── calibrate.py                 # [标定工具] A4 ArUco 桌面标定与夹爪空闭零点标定
-├── agent.py                     # [System 2] Gemini Robotics-ER 2 自然语言目标定位
-├── test_sim.py / test_calibrate.py  # 全套离线单元测试
-├── assets/                      # 官方 URDF、MuJoCo MJCF 模型与可打印 A4 标定垫 PDF
-├── logs/act_so101_vprompt_v3/   # [gitignored] 最终 ACT v3 权重、训练日志与仿真验收视频/JSON
-├── datasets/                    # [gitignored] 最终 600 集 ACT v3 训练数据集与 Colab 上传包
-└── frames/                      # [gitignored] 保留的各阶段核心实验对比图与真机成功视频
-```
