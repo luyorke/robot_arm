@@ -4,15 +4,17 @@
 
 ## 当前状态快照
 
-- **2026-12-22 Stage 4 / 方案 B Phase 2 · ACT v4 Colab 训练与双 100 题四轮评测完成（Gate B 真机域暴涨至 `99/100 = 99.0%` 含 Zero-GT EdgeSAM `99/100`；Gate A 旧硬舵机 S4 为 `88/100` GT / `85/100` EdgeSAM，待用户拍板直接下载验真机或调配比重训双过 90%）**：
-  - **Colab 第 4 步实测成绩单（`replan=32`，模型归档已导出至 Google Drive `MyDrive/robot_arm/outputs/act_so101_vprompt_v4/act_v4_pretrained_model.tar.gz`, `182.2 MB`，待下载至 `logs/act_so101_vprompt_v4/`）**：
+- **2026-12-23 核对真机与仿真记录**。单物抓取、按颜色规则分到木桌和白纸的两区分拣、Gemini + ACT v3 语言抓取均见[演示](README.md)。`--sort-real` 使用几何抓放。12 月 22 日两区分拣的完整遥测共 325 步。单次录像不能用来推算真机成功率。RUA v2 在 MuJoCo 中的两组整批评测采用 Qwen3-VL-8B 与 ACT v3 混合技能，运行编号与命令见[评测指南](rua_arm/README.md)。
+- **本地复验**。固定套件校验通过，`dev`、`eval` 各 100 场。WSL2 共 80 项测试通过（RUA 59、仿真 16、标定 5）。重新运行 `python -m rua_arm.fit_tracking logs/real_telemetry/*_air_*.jsonl`，三条空载轨迹的 433 个留出样本得到末端位置 RMSE `8.841 → 1.304 mm`。未重新运行云端整批评测或真机。
+- **2026-12-22 ACT v4 训练与双测试集评测完成**。权重已下载到 `logs/act_so101_vprompt_v4/pretrained_model/`。Gate B 属于模拟实机参数的仿真压测。尚无 v4 真机批量验收结果。
+  - **Colab 评测记录**（`replan=32`）
     - **Gate B（真机域 100 题压测 `seeds 5000..5099`：`40×55 mm` 紫瓶 + 实测 `P=24` 柔度/死区 + `table_z` 抬高 + 暗腕摄 `-8` + 白臂木桌）**：
       - **GT 掩码**：**`99/100 (99.0%)`**（较 ACT v3 `65/100` 暴涨 **`+34.0%`**）——`wide_40x55` **`50/50 (100.0%)`**、`wide_varied` **`30/30 (100.0%)`**、`multi_shape` `19/20 (95.0%)`；分区：右 `33/34 (97.1%)`、中 **`33/33 (100.0%)`**、左 **`33/33 (100.0%)`**；
       - **Zero-GT EdgeSAM**：**`99/100 (99.0%)`**（零掉点！）——`wide_40x55` **`50/50 (100.0%)`**、`wide_varied` `29/30 (96.7%)`、`multi_shape` **`20/20 (100.0%)`**；分区：右 **`34/34 (100.0%)`**、中 **`33/33 (100.0%)`**、左 **`32/33 (97.0%)`**。
     - **Gate A（旧冻结 100 题 S4 `seeds 2000..2099`，Menagerie `kp=998.22` 超硬舵机 + `table_z=0` + 黄臂 ArUco 垫）**：
       - **GT 掩码**：`88/100 (88.0%)`（Seen `69/80 = 86.2%`、Unseen `19/20 = 95.0%`：`teal_bottle 10/10`、`red_cube 13/14`、`green_block 12/13`、`orange_capsule 12/13`、`purple_block 9/10`、`earbuds_case 12/14`、`yellow_eraser 11/13`、`blue_cylinder 9/13 = 69.2%`）；
-      - **Zero-GT EdgeSAM**：`85/100 (85.0%)`（Seen `66/80 = 82.5%`、Unseen `19/20 = 95.0%`；`blue_cylinder 9/13`、`earbuds_case 10/14`、`yellow_eraser 10/13`）。
-  - **Gate A 低于 90% 的清晰归因**：`act_v4.py` 采样配比过度倾向真机软舵机域（75% `P=24` 重力前馈 + 65% 白臂木桌 + 75% 宽圆柱），导致「超硬 `kp=998` + `table_z=0` + 窄 `32×44 mm` 蓝柱」样本占比过低，将重力前馈高 Z 动作用于 12 倍硬度的仿真舵机时对最扁物（`yellow_eraser`/`earbuds_case`）与窄柱产生悬停偏高；真机对应的 Gate B 自身已达 **`99/100`** 满分线。待用户决定：**选项 1**（零额外 CU，下载 `act_v4_pretrained_model.tar.gz` 立即做真机左/中/右实测，Gate A 保留 ACT v3 `97/100` 基线）或 **选项 2**（调优配比至 `45%/55%` 重训一轮，追求单权重双 100 题全 ≥90%）。
+      - **Zero-GT EdgeSAM**：`85/100 (85.0%)`（`calib_xy_error_mm=3.0`，v3 同套件对应值为 `0.0`。Seen `66/80 = 82.5%`、Unseen `19/20 = 95.0%`；`blue_cylinder 9/13`、`earbuds_case 10/14`、`yellow_eraser 10/13`）。
+  - **后续分析**。v4 在 Gate A 上的成绩低于 v3。训练集的舵机柔度与物体配比可能影响跨场景表现，需用对照实验确认。
 
 - **2026-12-21 Stage 4 / 方案 B Phase 2 · ACT v4 真机域对齐模块、100 题 Gate-B 真机宽瓶压测基线与一键 Colab 采集/训练/双 100 题验收包已全部就绪（77/77 全绿，根目录 0 改动）**：
   - **已确认事实**：重新插拔后 USB 5-4 / COM5 → WSL2 `/dev/ttyACM0`。Windows 双摄桥前摄 2（180°、-7），腕摄 1（0°、-8，之前 -7 有过曝），腕摄偏移 [14,12]。接手只读诊断六轴力矩已开、Home 最大臂关节误差 0.91°，未重复回位。旧空桌与现视角差 180°，重拍后连续 10 个不同帧空桌均为 0 检出。
@@ -27,7 +29,7 @@
     2. `v4_sag_compensated_cmd` 补齐重力矩 + 静摩擦死区平滑前馈（70 集全扰动专家 `69/70 = 98.6%`，`yellow_eraser 10/10`；2 进程 `spawn` 采集 8 集 `LeRobotDataset` H.264 编码与 PyAV 回读 `8/8 = 100%`；五阶段条带图见 `frames/act_v4_expert_filmstrip.jpg`）；
     3. [real_backend.py](rua_arm/real_backend.py) 新增 `resolve_default_policy_dir()`（`logs/act_so101_vprompt_v4/pretrained_model` 到位后自动优先加载 ACT v4，否则回退 v3）；
     4. 已生成净室上传包 `datasets/act_v4_code_bundle.tar.gz`（**`6.58 MiB`**, 33 文件含 19 个 STL 网格, `sha256=ebc42c6b0811be747439919a2909978877bbb95981296969f82761bae72baca3`）与一键 Colab 笔记本 [colab_act_v4.ipynb](rua_arm/colab_act_v4.ipynb)（纯 Python 实时流式输出替代 `%%bash`、设 `video_files_size_in_mb=2` 消除 `O(N²)` MP4 重复拼接、规避主进程前置 EGL 死锁并每 5 集刷新进度；Colab NVIDIA EGL 自动采完 640 集并缓存 Drive → 训练 ACT v4 → **Gate-A 原冻结 100 题 S4 + Gate-B 100 题真机宽瓶压测集 GT 与 Zero-GT EdgeSAM 四项 `≥90.0%` 准入校验** → 导出 `act_v4_pretrained_model.tar.gz` → 自动断连省 CU）；全仓 **`77/77` 测试全通**（[test_rua.py](rua_arm/test_rua.py) 56/56 + [test_sim.py](test_sim.py) 16/16 + [test_calibrate.py](test_calibrate.py) 5/5）+ `agent_loop.py --smoke-sim` PASS。
-  - **下一步行动**：将 `datasets/act_v4_code_bundle.tar.gz` 上传至 Google Drive `MyDrive/robot_arm/`，在 Colab Pro（L4 或 A100）一键运行 `rua_arm/colab_act_v4.ipynb`；待双 100 题（Gate A & Gate B）全部 `≥90%` 后取回 `act_v4_pretrained_model.tar.gz` 解压至 `logs/act_so101_vprompt_v4/`，回迁真机做右/中/左多位置抓取验收。
+  - 该阶段训练和评测已完成，最新结果见顶部。
 
 - **2026-12-21 Stage 4 真机回迁三方取证审计完成，用户拍板「方案 B 根治路线」，Phase 1 `rua_arm/` 控制/感知底座与逐步黑盒遥测已落地（67/67 全绿，根目录 0 改动）**：
   - **真机首测现象与 A/B 对照**：前摄对齐 12-06 机位、完成 4/4 ArUco 重标定与 Colab `Qwen3-VL-8B` 鉴权隧道联调（VLM 选点 100% 命中紫瓶，`1.65–2.78 s`、`0` 错），但 RUA v2 与未改一行的 12-06 原版 `run_real_act.py` A/B 对照均在 `step=64` 出现 `-1.5 ~ -2.0 cm` 偏夹滑脱（`floor_clamps=15–17`）。用户实测紫色圆柱体精确尺寸为 **直径 `4.0 cm (40 mm)` × 高 `5.5 cm (55 mm)`**。
@@ -102,14 +104,14 @@
 - **RUA v2 本地与前期实测结果**：全套纯 Python typed-job 引擎、零 GT SoM 感知器与闭环代理完整通过 **48/48 回归**（[test_rua.py](rua_arm/test_rua.py) 27/27 + [test_sim.py](test_sim.py) 16/16 + [test_calibrate.py](test_calibrate.py) 5/5）。RUA v2 本机 WSL2 Oracle-ID 物理上限（`high_level + hybrid_act_skill`，零 GT 进引擎/感知）：Pick S4 30 题（20 已见 + 10 未见）**`30/30 (100.0%)`**，Color Sorting `dev` 30 场 **`24/30 (80.0%)` / 逐物 `89.44%`**（审阅修复后 HTTP 抽检 `dev_000..009` 为 **`8/10 (80.0%)` / 逐物 `93.33%`**）。前期 RUA v1 Colab T4 首跑（`Qwen3-VL-4B` + `low_level` + `geometric_only`）跑完 Pick 100/100（2/100）+ Sorting 41 场（0/41，上下文溢出），已据此完成 RUA v2 架构重铸。根目录既有业务代码 0 修改。
 - **动作空间与最优重规划步长**：20 Hz 绝对关节位置 + 夹爪开度；ACT v3 配置 `chunk_size=32`（1.6 s）匹配 `replan_steps=32`（`eval_sim_policy.py` 与 `train_colab.ipynb` 默认值已同步更新为 `32`），恰好对应每阶段 1 次视觉重规划（Home→悬停→腕部对准+下抓→闭合+举起，全抓仅需 3–4 次推理）；配合 EdgeSAM-3x ONNX 跨视角桥接单周期 `1.00–1.09 s`，在 1.6 s 窗口内留有充足余量。
 - **冻结 100 题评测口径完全不变**：`seeds 2000..2099`、80 已见 + 20 未见（`purple_block`/`teal_bottle`）、S4 扰动、抬升 ≥4.0 cm 且连续接触稳持 6 帧；Stage 3a/3b 产物与最终权重统一归档于 `logs/act_so101_vprompt_v3/`，旧 SmolVLA 中间权重/调试日志与一次性截图已清理（释放 `1.36 GB`），全部代表性对比图与真机演示视频保留于 `frames/`。
-- **测试回归全通**：[test_sim.py](test_sim.py)（16/16 通过，含真机标定缩放、`prev_cmd` 防重力滞后与桌高软限位安全测试）+ [test_calibrate.py](test_calibrate.py)（5/5 通过）= **21/21 全部通过**。
+- **测试范围**。`test_sim.py` 和 `test_calibrate.py` 共 21 项，另有 `rua_arm/test_rua.py` 的 59 项。
 
 ## 待确认项
 
 - **方案 B 根治路线真机标定与遥测采样（当前主线：单物抓取）**：
   - 用户已确认走「方案 B 根治路线」，并给出紫色圆柱体实测尺寸：**直径 `40 mm` × 高 `55 mm`**；
   - 已重新透传、完成一次四点触桌并采集 3 条空载遥测。待核对尺度与定位，并评估空载模型在低位及负载下的适用范围；
-  - 单物抓取全桌面（左/中/右）跑稳后，再启动第二阶段真机两区分类（光桌面 vs 白 A4 纸，采用静态标定四边形区域而非 CIELAB 差分）。
+  - 两区分拣已实现并录制。当前使用实时纸面检测、颜色规则和几何动作。仍需区分单次成功与全桌面重复测试。
 
 ## 下一步行动
 
@@ -120,7 +122,7 @@
 - **Phase 2（MuJoCo 补齐四大真机域鸿沟 → Colab Pro 重训 ACT v4 → 双 100 题过线回迁真机）**：
   1. [已完成] 三条空载遥测拟合四轴 `P=24` 重力柔度/死区模型（整轨留出 RMSE `1.304 mm`），并测出 ACT v3 在 100 题 Gate-B 真机宽瓶压测集（`seeds 5000..5099`）基线为 **`65/100 (65.0%)`**（常规形状 `20/20 = 100%` vs 宽瓶 `45/80 = 56.2%`）。
   2. [已完成] 在 `rua_arm/` 落地非侵入式 [act_v4.py](rua_arm/act_v4.py) 与一键 Colab 笔记本 [colab_act_v4.ipynb](rua_arm/colab_act_v4.ipynb)，生成轻量净室上传包 `datasets/act_v4_code_bundle.tar.gz`（`6.58 MiB`, `sha256=ebc42c6b0811be747439919a2909978877bbb95981296969f82761bae72baca3`），全仓 `77/77` 测试全绿。
-  3. [下一步] 上传 `datasets/act_v4_code_bundle.tar.gz` 至 Google Drive `MyDrive/robot_arm/`，在 Colab Pro（L4/A100）运行 [colab_act_v4.ipynb](rua_arm/colab_act_v4.ipynb)（Colab NVIDIA EGL ~5 分钟自动生成并备份 640 集 `so101_vprompt_act_v4` → 训练 ACT v4 → Gate-A 原冻结 100 题 S4 与 Gate-B 100 题真机宽瓶压测集 GT/EdgeSAM 全项 `≥90%` 达标后导出 `act_v4_pretrained_model.tar.gz` → 解压至 `logs/act_so101_vprompt_v4/` 回真机右/中/左多位置验收）。
+  3. [已完成] ACT v4 权重已下载，Gate A 与 Gate B 已分别使用真值掩码和 EdgeSAM 评测。后续若继续真机验证，按位置记录目标、抓取方式、权重版本与成功判据。
 - **日常既有 ACT 基线演示**：`python run_real_act.py --mode point --px U V --auto-release`（根目录驱动未改动）。
 - **工作汇报交付**：已同步生成图文精简版 Word 汇报文档 [SO-ARM101_项目技术汇报.docx](SO-ARM101_项目技术汇报.docx)。
 
@@ -134,21 +136,21 @@
 D:\robot_arm\
 ├── AGENTS.md                   # 协作规则、Sim-First 路线 A 边界与工程原则
 ├── PROGRESS.md                 # 本文件：唯一进度真相源与新对话交接入口
-├── README.md                   # 完整终端启动、标定、真机演示与仿真复现手册
+├── README.md                   # 真机演示、评测条件、仿真与实机运行指南
 ├── media/                      # 公开演示（MP4 / GIF）：RUA 抓取与分拣、VLM + ACT 自然语言抓取、ACT 中心抓取
-├── rua_arm/                    # RUA v2：纯Python typed-job引擎/HTTP server、零GT SoM感知、颜色分区仿真、VLM约束解码闭环、Stage 4真机后端与ACT v4域对齐（56/56）
-│   ├── README.md               # 路线定型证据、RUA v2架构、实测对照数据与方案B复现命令
+├── rua_arm/                    # RUA 执行引擎、抓取与分拣评测、真机后端与 ACT v4 域对齐
+│   ├── README.md               # 控制流程、运行编号、评测命令和真机预检
 │   ├── protocol.py             # Pydantic v2 typed-job契约（含ToolMode/SceneMarkModel）、观察白名单与预算追踪器
 │   ├── perception.py           # 零GT原始RGB Set-of-Mark物体/色区检测、放置偏移估计与顶面亮区PCA抓取角估计（~4.3 ms CPU）
 │   ├── runtime.py              # 非特权MuJoCo后端(EGL actor/空桌标定/逆投影)、typed-job引擎、safe_rehome_backend、SQLite账本、HTTP server/client
-│   ├── real_backend.py         # Stage 4 真机RUA v2后端(SO101Arm+DualCameraRig)、真实木桌CIELAB SoM检测、只读干跑与单物抓取CLI（自动优先加载ACT v4）
+│   ├── real_backend.py         # 单物抓取、两区几何分拣、只读预检和动作遥测
 │   ├── fit_tracking.py         # 三条空载轨迹的四轴等效跟踪模型拟合及 MuJoCo 整轨留出验证
 │   ├── act_v4.py               # 方案B Phase 2：多尺度宽瓶/P24柔度死区/桌高/曝光DR仿真环境、补偿专家采集、100题Gate-B压测集与净室打包器
 │   ├── colab_act_v4.ipynb      # 方案B Phase 2：Colab Pro一键自动采集640集+ACT v4训练+双100题（Gate A & Gate B）GT/EdgeSAM准入验收笔记本
 │   ├── sorting_env.py          # 非侵入式SO101SortingEnv、3D->2D投影轮廓/无接触/0.5s稳态评分与套件校验器
 │   ├── sorting_suite.json      # 冻结分类套件（dev 3000..3099 + eval 4000..4099，含SHA-256哈希）
 │   ├── agent_loop.py           # RUA v2高层SoM约束解码(structured_outputs.choice)与低层双模式闭环、ACT v3隔离技能、在线偏置重试与断点续跑评测器
-│   ├── test_rua.py             # Stage 1–4、RUA v2与ACT v4全量单元与集成测试（56/56通过）
+│   ├── test_rua.py             # RUA 与 ACT v4 单元及集成测试（59 项）
 │   ├── preflight.py            # 本机环境/双RGB预检与Colab净室打包工具（--pack-colab-bundle [--include-act]）
 │   └── colab_rua_vlm.ipynb     # RUA v2一体化Colab Pro评测与Stage 4真机鉴权隧道Notebook（vLLM+Gate 1/2+Drive断点+Cell 7隧道）
 ├── SO-ARM101_项目技术汇报.docx   # 图文精简版全流程工作汇报（Word）
@@ -446,7 +448,7 @@ D:\robot_arm\
 - **用户决策落地**：按用户拍板直接上 `lerobot/smolvla_base` (450M)，先专攻任意多物精准 Pick。实查 `lerobot 0.7.0` 源码确认 `smolvla_base` 固定走 3 路 `256×256` RGB 槽位（空相机仍过 SigLIP），故将 `camera3` 设为 2× 腕部指尖特写（零硬件/算力增量）。
 - **视觉与底层排障**：发现并彻底修复三处隐蔽坑：(1) MuJoCo 4.1 默认 `offsamples=4` 导致分割掩码边缘 ID 混色泄露到机械臂底座 → 设 `offsamples=0` + 独立半分辨率分割渲染器根除；(2) Linux 下 EGL 后 `fork` 触发 D3D12 `EGL_BAD_ALLOC` → 改为 `spawn` 进程池 + 异步滑窗流水线；(3) `lerobot 0.7.0` `batch_encoding_size > 1` 上游 `NoneType` 崩溃 → 切为 `streaming_encoding=True` + H.264（零临时 PNG，仅 `0.34 MB/集`；离线默认队列丢帧问题见本轮核查）。
 - **全量数据采集与审计**：本地 WSL2 免费采集 **360 集**（`360/364 = 98.9%` 特权专家在全套 S4+DR 下一次抓起成功，4 条失败自动丢弃），共 **`38,907` 帧 @ 20 Hz**，6 类物体严格均衡（59–61 集/类），含 **269 集（74.7%）** `1.2–3.4 cm` 偏移主动对准恢复轨迹，曾做 LeRobot 回读，但本轮逐帧解码发现漏帧，原完整性结论撤回。
-- **AutoDL 一键交接**：完成 [eval_smolvla_sim.py](eval_smolvla_sim.py)（含 80 题 S4 已见物 + 20 题 `purple_block`/`teal_bottle` 全新未见物零样本评测 + MP4 回放）与当时的 AutoDL 启动脚本（现已被 Colab notebook 替代），并将代码、MJCF/URDF 与 360 集数据统一打包为 **`datasets/autodl_smolvla_bundle.tar.gz`（118 MB）**，准备上卡开训。
+- **AutoDL 一键交接**：完成 `eval_smolvla_sim.py`（后续由 [eval_sim_policy.py](eval_sim_policy.py) 替代）（含 80 题 S4 已见物 + 20 题 `purple_block`/`teal_bottle` 全新未见物零样本评测 + MP4 回放）与当时的 AutoDL 启动脚本（现已被 Colab notebook 替代），并将代码、MJCF/URDF 与 360 集数据统一打包为 **`datasets/autodl_smolvla_bundle.tar.gz`（118 MB）**，准备上卡开训。
 
 ### 2026-12-02（Stage 1 验收完成：MuJoCo 数字孪生落地与 4A 250 次尸检归因）
 
