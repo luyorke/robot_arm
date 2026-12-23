@@ -135,6 +135,7 @@ D:\robot_arm\
 ├── AGENTS.md                   # 协作规则、Sim-First 路线 A 边界与工程原则
 ├── PROGRESS.md                 # 本文件：唯一进度真相源与新对话交接入口
 ├── README.md                   # 完整终端启动、标定、真机演示与仿真复现手册
+├── media/                      # 公开演示（MP4 / GIF）：RUA 抓取与分拣、VLM + ACT 自然语言抓取、ACT 中心抓取
 ├── rua_arm/                    # RUA v2：纯Python typed-job引擎/HTTP server、零GT SoM感知、颜色分区仿真、VLM约束解码闭环、Stage 4真机后端与ACT v4域对齐（56/56）
 │   ├── README.md               # 路线定型证据、RUA v2架构、实测对照数据与方案B复现命令
 │   ├── protocol.py             # Pydantic v2 typed-job契约（含ToolMode/SceneMarkModel）、观察白名单与预算追踪器

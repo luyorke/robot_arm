@@ -2,11 +2,23 @@
 
 一台 SO-ARM101 从臂，两路普通 RGB 相机。前置相机观察整张桌面，腕部相机在夹爪接近物体时补充细节。项目从视觉语言模型（VLM）定位目标开始，比较 SmolVLA 和 ACT 抓取策略，再用 **Robot-Use Agent（RUA）** 组织抓取、放置与重试。
 
+## RUA 真机抓取与分拣
+
 | [单物抓取 · 13 秒 MP4](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/pick.mp4) | [双物分拣 · 55 秒 MP4](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/sort.mp4) |
 | :---: | :---: |
 | [![白色机械臂抓起紫瓶并放回桌面](media/pick.gif)](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/pick.mp4) | [![紫瓶移至木桌，黑色物体移至白纸](media/sort.gif)](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/sort.mp4) |
 
-点击动图查看原速无声视频。左侧演示在干扰物之间抓起紫瓶并放回。右侧演示两区分拣，机械臂先把紫瓶从白纸移到木桌，再把黑色物体移到白纸上。
+左侧是单物抓取，机械臂在干扰物之间抓起紫瓶并放回。右侧是两区分拣，先把紫瓶从白纸移到木桌，再把黑色物体移到白纸上。点击动图查看原速无声视频。
+
+## VLM 选物与 ACT 抓取
+
+左侧演示中，Gemini 根据指令 “Pick up the purple bottle.” 从紫瓶和白色耳机盒中选出目标。EdgeSAM 分割目标，视觉提示模块把目标位置从前置相机映射到腕部视角。ACT 根据图像和关节状态生成抓取动作。
+
+| [Gemini + ACT 语言抓取 · 6.3 秒 MP4](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/vlm-act.mp4) | [ACT 中心抓取 · 8 秒 MP4](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/act-purple.mp4) |
+| :---: | :---: |
+| [![自然语言指定紫瓶后，ACT 控制夹爪抓取并抬升](media/vlm-act.gif)](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/vlm-act.mp4) | [![前置与腕部视角记录夹爪对准并提起紫瓶](media/act-purple.gif)](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/act-purple.mp4) |
+
+两次实机记录都从左到右显示**前置视角、腕部视角、腕部局部放大**。洋红色标记表示目标，绿色十字表示投影位置。左侧展示从语言选物到抓取的协同过程。右侧是另一次 ACT 控制实验，展示夹爪如何对准、夹持并提起桌面中央的紫瓶。
 
 ## 从目标选择到动作执行
 
