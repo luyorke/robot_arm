@@ -4,13 +4,41 @@
 
 ## 当前状态快照
 
-- **2026-12-20 Stage 4 真机回迁（RUA v2 单物抓取）软件底座与 Colab 一键加密隧道就绪，待实机重标定与首跑验证**：
-  - **已确认方案（用户拍板）**：① 云端慢脑采用 **Colab Pro `Qwen/Qwen3-VL-8B-Instruct` + Bearer 鉴权免费 HTTPS 隧道**（零 API 账单、协议与仿真 100% 一致）；② 因底座/双摄支架较 12-06 有移动，先重跑 `calibrate.py --table`（及 `--verify`）；③ 先专攻 **单物抓取** 跑稳，再推进两区分类（光桌面 vs 白 A4 纸，无彩纸）。
-  - **已落地代码（根目录遗留业务代码 0 修改）**：
-    1. [real_backend.py](rua_arm/real_backend.py)：`RealRobotBackend`（对接 `SO101Arm` + `DualCameraRig` 到 `RuaRuntime` / `RuaAgentRunner` / `make_act_v3_skill_runner`）+ 真实木桌/白臂 CIELAB 曝光对齐去阴影 SoM 检测器 `detect_real_scene_marks` + 零网络定点测试客户端 `FixedMarkChoiceClient` + 零力矩预检 CLI（`--home` / `--release` / `--capture-empty` / `--preview-som` / `--dry-run`）与半速实机抓取 CLI（默认 `0.5× = 10 Hz`、本地硬约束 `Goal=Present` 同步、`prev_cmd` 限速、`safe_filter_action` 多连杆倾斜桌高护栏、`wrist_align_shift_320` 光轴对齐、强捏辅助、`Ctrl+C` 冻结保力矩不误放）。
-    2. [runtime.py](rua_arm/runtime.py) & [agent_loop.py](rua_arm/agent_loop.py)：仅增最小可选钩子（`detect_scene_marks`、`before_skill_replan`、`filter_skill_action`、`is_grasp_held` 及 `User-Agent` 隧道兼容头），`SimRobotBackend` 路径逐位零改动。
-    3. [colab_rua_vlm.ipynb](rua_arm/colab_rua_vlm.ipynb)：新增 **Cell 7**（真机专用极速入口，可跳过 Drive/MuJoCo 直接启动或复用 vLLM + 本地 `127.0.0.1:8001` 随机 32 位 Bearer 鉴权代理 + 匿名 `cloudflared` 隧道 + `401` 拒访与 `200` 多模态 `structured_outputs.choice` 端到端自检），同步更新 Cell 6 一并清理隧道与代理。
-  - **本地全量回归验证（不含真机实测）**：[test_rua.py](rua_arm/test_rua.py) **39/39**（含新增 3 项 Stage 4 离线模拟真机测试）+ [test_sim.py](test_sim.py) **16/16** + [test_calibrate.py](test_calibrate.py) **5/5** = **60/60 全通**；`sorting_env.py` 校验、`agent_loop.py --smoke-sim` PASS，[colab_rua_vlm.ipynb](rua_arm/colab_rua_vlm.ipynb) **7/7** 代码单元编译通过。**尚未在物理真机通电实跑**，等待用户完成桌面重标定与 `--capture-empty` / `--preview-som` / `--dry-run` 后首测。
+- **2026-12-22 Stage 4 / 方案 B Phase 2 · ACT v4 Colab 训练与双 100 题四轮评测完成（Gate B 真机域暴涨至 `99/100 = 99.0%` 含 Zero-GT EdgeSAM `99/100`；Gate A 旧硬舵机 S4 为 `88/100` GT / `85/100` EdgeSAM，待用户拍板直接下载验真机或调配比重训双过 90%）**：
+  - **Colab 第 4 步实测成绩单（`replan=32`，模型归档已导出至 Google Drive `MyDrive/robot_arm/outputs/act_so101_vprompt_v4/act_v4_pretrained_model.tar.gz`, `182.2 MB`，待下载至 `logs/act_so101_vprompt_v4/`）**：
+    - **Gate B（真机域 100 题压测 `seeds 5000..5099`：`40×55 mm` 紫瓶 + 实测 `P=24` 柔度/死区 + `table_z` 抬高 + 暗腕摄 `-8` + 白臂木桌）**：
+      - **GT 掩码**：**`99/100 (99.0%)`**（较 ACT v3 `65/100` 暴涨 **`+34.0%`**）——`wide_40x55` **`50/50 (100.0%)`**、`wide_varied` **`30/30 (100.0%)`**、`multi_shape` `19/20 (95.0%)`；分区：右 `33/34 (97.1%)`、中 **`33/33 (100.0%)`**、左 **`33/33 (100.0%)`**；
+      - **Zero-GT EdgeSAM**：**`99/100 (99.0%)`**（零掉点！）——`wide_40x55` **`50/50 (100.0%)`**、`wide_varied` `29/30 (96.7%)`、`multi_shape` **`20/20 (100.0%)`**；分区：右 **`34/34 (100.0%)`**、中 **`33/33 (100.0%)`**、左 **`32/33 (97.0%)`**。
+    - **Gate A（旧冻结 100 题 S4 `seeds 2000..2099`，Menagerie `kp=998.22` 超硬舵机 + `table_z=0` + 黄臂 ArUco 垫）**：
+      - **GT 掩码**：`88/100 (88.0%)`（Seen `69/80 = 86.2%`、Unseen `19/20 = 95.0%`：`teal_bottle 10/10`、`red_cube 13/14`、`green_block 12/13`、`orange_capsule 12/13`、`purple_block 9/10`、`earbuds_case 12/14`、`yellow_eraser 11/13`、`blue_cylinder 9/13 = 69.2%`）；
+      - **Zero-GT EdgeSAM**：`85/100 (85.0%)`（Seen `66/80 = 82.5%`、Unseen `19/20 = 95.0%`；`blue_cylinder 9/13`、`earbuds_case 10/14`、`yellow_eraser 10/13`）。
+  - **Gate A 低于 90% 的清晰归因**：`act_v4.py` 采样配比过度倾向真机软舵机域（75% `P=24` 重力前馈 + 65% 白臂木桌 + 75% 宽圆柱），导致「超硬 `kp=998` + `table_z=0` + 窄 `32×44 mm` 蓝柱」样本占比过低，将重力前馈高 Z 动作用于 12 倍硬度的仿真舵机时对最扁物（`yellow_eraser`/`earbuds_case`）与窄柱产生悬停偏高；真机对应的 Gate B 自身已达 **`99/100`** 满分线。待用户决定：**选项 1**（零额外 CU，下载 `act_v4_pretrained_model.tar.gz` 立即做真机左/中/右实测，Gate A 保留 ACT v3 `97/100` 基线）或 **选项 2**（调优配比至 `45%/55%` 重训一轮，追求单权重双 100 题全 ≥90%）。
+
+- **2026-12-21 Stage 4 / 方案 B Phase 2 · ACT v4 真机域对齐模块、100 题 Gate-B 真机宽瓶压测基线与一键 Colab 采集/训练/双 100 题验收包已全部就绪（77/77 全绿，根目录 0 改动）**：
+  - **已确认事实**：重新插拔后 USB 5-4 / COM5 → WSL2 `/dev/ttyACM0`。Windows 双摄桥前摄 2（180°、-7），腕摄 1（0°、-8，之前 -7 有过曝），腕摄偏移 [14,12]。接手只读诊断六轴力矩已开、Home 最大臂关节误差 0.91°，未重复回位。旧空桌与现视角差 180°，重拍后连续 10 个不同帧空桌均为 0 检出。
+  - **四角重标定刚体核查**：用户实测标定垫宽边 190 mm，排除打印缩放。新四角 FK 宽边 180.3 / 170.5 mm，P2/P3 倾角 5.57° / 7.67°，腕转约 14°。与 190×110 mm 标称刚体对齐后四角 XY 残差为 P0 5.60 mm（ΔY=-5.58）、P1 4.92 mm（ΔY=+4.05）、P2 10.62 mm（ΔY=+10.51）、P3 9.17 mm（ΔY=-8.99），近侧 P2/P3 内缩最大；平面最大 Z 残差 0.12 mm（`table_z` 均值 +6.20 mm，范围 +2.43 ~ +10.37 mm）和相机重投影误差 1.044 px 不能证明 XY 尺度合格。注意 12-20 抓取录像 `step=32` 悬停时 TCP 已达 `Y=-2.7 cm`（距瓶心 `-2.3 cm` 仅 4 mm），`-1.8 cm` 横向漂移发生在 `step=32→64` 腕摄视觉伺服阶段。
+  - **视觉预检**：新增 180° 方向防错、只读模式互斥、缺标拒绝改抓其他物体，干跑复用实抓的检测框、开度换算与首帧撤回自校正，输出实测力矩、投影与掩码质心。每区 3 帧，前摄均为唯一 purple，估计 XY（mm）右 (293,-53)、中 (228,-2)、左 (215,92)。Home 腕摄 320×240 投影到掩码质心的距离右 14.8–14.9 px，中 45.7–49.2 px，左区 3 帧因位于 Home 腕摄视锥左后侧均出视野（悬停后可入视野）。
+  - **空载采样与离线拟合**：三次低速 Home→悬停→Home（`logs/real_telemetry/real_steps_20261221_{015354_air_right,015403_air_center,015413_air_left}.jsonl`，118/144/174 步，臂 P=24、夹爪 12%、≤1.5°/步、实测 ~13.6 Hz，0 地板干预）。各稳定悬停 10 帧均值 ΔXYZ（mm，实测减上一条 safe_cmd）右 (-5.19,+2.66,-7.18)、中 (-4.18,-1.40,-6.74)、左 (-3.50,-3.08,-7.56）。[fit_tracking.py](rua_arm/fit_tracking.py) 拟合前四轴柔度、静摩擦死区及一阶时间常数（`shoulder_lift/elbow_flex/wrist_flex` 柔度 `3.47/3.29/3.98 °/Nm`，死区 `0.49°–1.10°`，`τ=43–62 ms`），433 时刻整轨留出 3D FK 回放 RMSE 从 `8.841 mm` 降至 **`1.304 mm`**（P95 `2.195 mm`）。
+  - **宽瓶与真机域定量归因 + 100 题 Gate-B 官方基线**：
+    1. 单点探针（`logs/real_telemetry/cylinder_probe.json`，`X=240 mm, Y=-60/0/+60 mm`，无干扰物，假设质量 35 g）：4 组专家各 `30/30`；ACT v3 9 题对照：`32×44 mm` 原跟踪 GT `9/9`、拟合跟踪 GT `8/9`；`40×55 mm` 原跟踪 GT `7/9`（右 `3/3`、中 `2/3`、左 `1/3`）、拟合跟踪 GT `8/9`、EdgeSAM `8/9`（共 165 次）。
+    2. 全工作区 100 题 **Gate-B 真机宽瓶压测集**（`seeds 5000..5099`，`logs/act_so101_vprompt_v3/gate_b_stress_gt_100.json`，白臂木桌无垫 + 实测 `P=24` 跟踪柔度/死区去重 `kp_scale=1.0` + `table_z ∈ [+2.5, +10] mm` + `--wrist-exposure -8` 暗腕摄顶盖低对比）：**ACT v3（GT 掩码）总分 `65/100 (65.0%)`**——其中**已训常规 6 类形状 `multi_shape` 拿满 `20/20 (100.0%)`**，而 **`40×55 mm` 实测紫瓶 `wide_40x55` 仅 `32/50 (64.0%)`**、**多尺度宽瓶 `wide_varied`（`36–46×46–62 mm`）仅 `13/30 (43.3%)`**（合计 80 题宽瓶仅 **`45/80 = 56.2%`**；分区域右 `67.6%` > 中 `66.7%` > 左 `60.6%`），同时核实 `so101.xml` 默认 `kp=998.22` 比真机 `P=24` 硬约 12 倍且旧专家未做实测柔度重力前馈。
+  - **Phase 2 已落地（[act_v4.py](rua_arm/act_v4.py) + [colab_act_v4.ipynb](rua_arm/colab_act_v4.ipynb)，根目录 0 修改）**：
+    1. `ActV4SimEnv` 动态注入 `28–48×24–64 mm` 独立采样多尺度圆柱/瓶体（覆盖 `40×55 mm` 并解耦单目直径/高度歧义，退出时无损恢复全局目录）、实测 `P=24` 四轴柔度/死区/一阶滞后（`25%` 低柔度兼容 Gate-A + `75%` `P=24` 真机域）、`table_z ∈ [-4, +11] mm` 桌高扰动及顶盖低对比光照/腕摄曝光 LUT DR；
+    2. `v4_sag_compensated_cmd` 补齐重力矩 + 静摩擦死区平滑前馈（70 集全扰动专家 `69/70 = 98.6%`，`yellow_eraser 10/10`；2 进程 `spawn` 采集 8 集 `LeRobotDataset` H.264 编码与 PyAV 回读 `8/8 = 100%`；五阶段条带图见 `frames/act_v4_expert_filmstrip.jpg`）；
+    3. [real_backend.py](rua_arm/real_backend.py) 新增 `resolve_default_policy_dir()`（`logs/act_so101_vprompt_v4/pretrained_model` 到位后自动优先加载 ACT v4，否则回退 v3）；
+    4. 已生成净室上传包 `datasets/act_v4_code_bundle.tar.gz`（**`6.58 MiB`**, 33 文件含 19 个 STL 网格, `sha256=ebc42c6b0811be747439919a2909978877bbb95981296969f82761bae72baca3`）与一键 Colab 笔记本 [colab_act_v4.ipynb](rua_arm/colab_act_v4.ipynb)（纯 Python 实时流式输出替代 `%%bash`、设 `video_files_size_in_mb=2` 消除 `O(N²)` MP4 重复拼接、规避主进程前置 EGL 死锁并每 5 集刷新进度；Colab NVIDIA EGL 自动采完 640 集并缓存 Drive → 训练 ACT v4 → **Gate-A 原冻结 100 题 S4 + Gate-B 100 题真机宽瓶压测集 GT 与 Zero-GT EdgeSAM 四项 `≥90.0%` 准入校验** → 导出 `act_v4_pretrained_model.tar.gz` → 自动断连省 CU）；全仓 **`77/77` 测试全通**（[test_rua.py](rua_arm/test_rua.py) 56/56 + [test_sim.py](test_sim.py) 16/16 + [test_calibrate.py](test_calibrate.py) 5/5）+ `agent_loop.py --smoke-sim` PASS。
+  - **下一步行动**：将 `datasets/act_v4_code_bundle.tar.gz` 上传至 Google Drive `MyDrive/robot_arm/`，在 Colab Pro（L4 或 A100）一键运行 `rua_arm/colab_act_v4.ipynb`；待双 100 题（Gate A & Gate B）全部 `≥90%` 后取回 `act_v4_pretrained_model.tar.gz` 解压至 `logs/act_so101_vprompt_v4/`，回迁真机做右/中/左多位置抓取验收。
+
+- **2026-12-21 Stage 4 真机回迁三方取证审计完成，用户拍板「方案 B 根治路线」，Phase 1 `rua_arm/` 控制/感知底座与逐步黑盒遥测已落地（67/67 全绿，根目录 0 改动）**：
+  - **真机首测现象与 A/B 对照**：前摄对齐 12-06 机位、完成 4/4 ArUco 重标定与 Colab `Qwen3-VL-8B` 鉴权隧道联调（VLM 选点 100% 命中紫瓶，`1.65–2.78 s`、`0` 错），但 RUA v2 与未改一行的 12-06 原版 `run_real_act.py` A/B 对照均在 `step=64` 出现 `-1.5 ~ -2.0 cm` 偏夹滑脱（`floor_clamps=15–17`）。用户实测紫色圆柱体精确尺寸为 **直径 `4.0 cm (40 mm)` × 高 `5.5 cm (55 mm)`**。
+  - **Codex #1 + Codex #2 + Antigravity 三路独立只读取证结论（全部离线复现印证）**：
+    1. **主因 1（横向 `-1.45 ~ -2.0 cm` `-Y` 偏航）**：腕摄左偏夹爪 `+5.2 cm`，单目高度 `+Z` 与横向 `-Y` 投影共轴；`40×55 mm` 紫瓶超出 ACT v3 训练最大圆柱（`32×44 mm` / `30×48 mm`），在中左区（`Y = 0 ~ -2.7 cm`）近垂直俯拍顶盖且 `--wrist-exposure -8` 偏暗时顶盖/侧壁明暗梯度坍缩 2–6 倍，像素贴图反事实实验证明掩码内部像素 100% 触发 ACT 将其误判为 `2.3–3.0 cm` 矮物（而 12-06 三连胜均在 `Y = -5 ~ -7.5 cm` 右侧大斜角强明暗甜点区）。
+    2. **主因 2（前向 `-7.5 ~ -8.8 mm` 缺口与闭爪推迟）**：遍历 ACT v3 全部 `600` 集 `65,905` 帧训练数据，实机空中 `step=32` 持续负跟踪误差 `ΔX = -7.5 mm, ΔZ = -7.7 mm` 在训练集中出现次数为 **`0/600`（完全分布外）**；叠加实机夹爪跨度 `128.97°` vs 仿真 `110.0°` 使 `step=63` 少闭合 ~`10%`。
+    3. **主因 3（近桌闭爪前伸锁死）**：`table_calibration.local.json` 中 `P2/P3` 斜触（`tilt = 11.3°–11.5°`）压缩 FK 宽边至 `179.1 / 167.15 mm`（标称 `190 mm`）并抬高 `-Y` 侧 `table_z = +7.0 ~ +10.8 mm`；单动爪闭弧下探 `-4.8 mm` 触发 `safe_filter_action` 冻结前伸（`+20 mm` 前伸仅动 `0.2 mm` 而夹爪闭至 `0%`），且旧版先 IK 抬高再 `4.5°` 限速会破坏笛卡尔耦合重新跌入冻结分支。
+  - **已确认根治方案（方案 B）与 Phase 1 已落地修复（仅改 `rua_arm/`，根目录旧代码 0 修改）**：
+    1. [real_backend.py](rua_arm/real_backend.py)：① **先逐关节限速/超前约束，再在限速盒内做单步 Z 抬高 IK 与闭爪同步门控**（彻底根除 Codex #1 复现的前伸锁死）+ 笛卡尔工作区 XY 硬边界；② 实机 `128.97°` ↔ 策略 `110.0°` 夹爪物理张角双向对齐；③ `on_runtime_stop` 冻结五臂关节同时**保留夹紧状态夹爪扭矩不丢件**（未上电 `stop` 绝不误开力矩），`on_runtime_enable` 保留到位 Home 抗下垂目标；④ 非 Home 姿态 3D FK 连杆/阴影投影遮罩（消除机械臂自身伪标记 `2,3,5`，且不覆盖首轮 `real_rua_som_preview.jpg`）+ 首轮干净 SoM `box_xyxy` 传入 EdgeSAM（防双色瓶半截分割）+ 推迟 `wrist_recalibrated` 至 `step=32` 悬停；⑤ 空抓早退（`step≈75–86`）与零循环阻塞逐步黑盒遥测（`logs/real_telemetry/real_steps_*.jsonl` & `latest_steps.jsonl`）。
+    2. [runtime.py](rua_arm/runtime.py) & [agent_loop.py](rua_arm/agent_loop.py)：接入 `on_runtime_enable` / `on_runtime_stop`、`prompt_box_for_pixel`、`map_policy_state`、重规划后下发前二次 `is_fenced()` 校验、基于真实 `last_commanded_gripper_pct` 的抓持判定与 `held_steps>=3` 实测姿态锁定，`SimRobotBackend` 仿真路径逐位零改动。
+    3. **全量回归通过**：[test_rua.py](rua_arm/test_rua.py) **46/46**（含 `TestStage4RealBackend` 10/10）+ [test_sim.py](test_sim.py) **16/16** + [test_calibrate.py](test_calibrate.py) **5/5** = **67/67 全通**，`agent_loop.py --smoke-sim` PASS，临时 `frames/diag_*` 已清理。
 - **2026-12-20 RUA v2 (`high_som_v3` + `sort_ctrl_v2`) Colab GPU 真实开源 VLM 冻结 `100+100` 全量双达标收官（Pick S4 `97/100` + Color Sorting `94/100` / 逐物 `97.67%`，双项远超 `≥90%` 线，全程 938 请求 `0` API 错、零 API 账单）**：
   - **Colab GPU `Qwen/Qwen3-VL-8B-Instruct`（`high_som_v3` + `sort_ctrl_v2` + `hybrid_act_skill`，零 API 费用）最终冻结 `100+100` 官方验收成绩**：
     - **Gate 2（隔离开发集 `10+10`）**：Dev Pick S4 (`1000..1009`) **`10/10 (100.0%)`**、Dev Color Sorting (`dev_000..009`, `hlv3_sc2`) **`10/10 (100.0%)`**（`infra_errs=0`）。
@@ -78,18 +106,21 @@
 
 ## 待确认项
 
-- **Stage 4 真机实测反馈（当前主线：单物抓取）**：
-  - 完成重标定（`calibrate.py --table` + `--verify`）与零力矩 `--capture-empty` / `--preview-som` / `--dry-run` 后，回传真机 SoM 识别图与首次半速（`--speed-scale 0.5`）自然语言抓取结果；
-  - 单物抓取跑稳后，再启动第二阶段真机两区分类（光桌面 vs 白 A4 纸）的检测与放置适配。
+- **方案 B 根治路线真机标定与遥测采样（当前主线：单物抓取）**：
+  - 用户已确认走「方案 B 根治路线」，并给出紫色圆柱体实测尺寸：**直径 `40 mm` × 高 `55 mm`**；
+  - 已重新透传、完成一次四点触桌并采集 3 条空载遥测。待核对尺度与定位，并评估空载模型在低位及负载下的适用范围；
+  - 单物抓取全桌面（左/中/右）跑稳后，再启动第二阶段真机两区分类（光桌面 vs 白 A4 纸，采用静态标定四边形区域而非 CIELAB 差分）。
 
 ## 下一步行动
 
-- **真机 Stage 4 按步启动（详见本轮终端指南，先零力矩后半速通电）**：
-  1. Windows 启动双摄桥（`uv run cameras.py --serve`）+ `usbipd` 透传串口进 WSL2 + `python arm.py --diagnose` 体检；
-  2. 铺上 `assets/calibration_mat_A4.pdf` 重跑 `python calibrate.py --table` 与 `python calibrate.py --verify`（若换了相机/支架顺便检查 `wrist_align_shift_320`）；
-  3. 撤走标定垫，执行 `python rua_arm/real_backend.py --home` → `--capture-empty` → 放物体执行 `--preview-som` 检查 `frames/real_rua_som_preview.jpg`；
-  4. 在 Colab Pro 运行 [colab_rua_vlm.ipynb](rua_arm/colab_rua_vlm.ipynb) **Cell 1 → Cell 7** 获取 `RUA_VLM_URL` 与 `RUA_VLM_TOKEN`；
-  5. WSL2 先跑零力矩 `--dry-run`，核对 `frames/real_rua_dryrun.jpg` 后再跑半速 `--speed-scale 0.5 --auto-release` 真机首抓（完成后在 Colab 运行 **Cell 6 并断开运行时**止损 CU）。
+- **Phase 1b（真机垂直重标定 + 3 条黑盒遥测采样）**：
+  1. 保持当前已验证的双摄方向与曝光。若改变机位或方向，复核与标定图及空桌图的一致性。
+  2. 先核对标定垫几何、触点与跨视角投影，再决定如何修正 XY 尺度（目标宽边 `190 ± 5 mm`）。`calibrate.py --verify` 会驱动真机，需标定垫在位并先告知动作范围。
+  3. 已按用户确认改为三条空载遥测。未授权接触动作，不把空载结果计为真机抓取验收。
+- **Phase 2（MuJoCo 补齐四大真机域鸿沟 → Colab Pro 重训 ACT v4 → 双 100 题过线回迁真机）**：
+  1. [已完成] 三条空载遥测拟合四轴 `P=24` 重力柔度/死区模型（整轨留出 RMSE `1.304 mm`），并测出 ACT v3 在 100 题 Gate-B 真机宽瓶压测集（`seeds 5000..5099`）基线为 **`65/100 (65.0%)`**（常规形状 `20/20 = 100%` vs 宽瓶 `45/80 = 56.2%`）。
+  2. [已完成] 在 `rua_arm/` 落地非侵入式 [act_v4.py](rua_arm/act_v4.py) 与一键 Colab 笔记本 [colab_act_v4.ipynb](rua_arm/colab_act_v4.ipynb)，生成轻量净室上传包 `datasets/act_v4_code_bundle.tar.gz`（`6.58 MiB`, `sha256=ebc42c6b0811be747439919a2909978877bbb95981296969f82761bae72baca3`），全仓 `77/77` 测试全绿。
+  3. [下一步] 上传 `datasets/act_v4_code_bundle.tar.gz` 至 Google Drive `MyDrive/robot_arm/`，在 Colab Pro（L4/A100）运行 [colab_act_v4.ipynb](rua_arm/colab_act_v4.ipynb)（Colab NVIDIA EGL ~5 分钟自动生成并备份 640 集 `so101_vprompt_act_v4` → 训练 ACT v4 → Gate-A 原冻结 100 题 S4 与 Gate-B 100 题真机宽瓶压测集 GT/EdgeSAM 全项 `≥90%` 达标后导出 `act_v4_pretrained_model.tar.gz` → 解压至 `logs/act_so101_vprompt_v4/` 回真机右/中/左多位置验收）。
 - **日常既有 ACT 基线演示**：`python run_real_act.py --mode point --px U V --auto-release`（根目录驱动未改动）。
 - **工作汇报交付**：已同步生成图文精简版 Word 汇报文档 [SO-ARM101_项目技术汇报.docx](SO-ARM101_项目技术汇报.docx)。
 
@@ -104,16 +135,19 @@ D:\robot_arm\
 ├── AGENTS.md                   # 协作规则、Sim-First 路线 A 边界与工程原则
 ├── PROGRESS.md                 # 本文件：唯一进度真相源与新对话交接入口
 ├── README.md                   # 完整终端启动、标定、真机演示与仿真复现手册
-├── rua_arm/                    # RUA v2：纯Python typed-job引擎/HTTP server、零GT SoM感知、颜色分区仿真、VLM约束解码闭环、Stage 4真机后端与测试（39/39）
+├── rua_arm/                    # RUA v2：纯Python typed-job引擎/HTTP server、零GT SoM感知、颜色分区仿真、VLM约束解码闭环、Stage 4真机后端与ACT v4域对齐（56/56）
 │   ├── README.md               # 路线定型证据、RUA v2架构、实测对照数据与方案B复现命令
 │   ├── protocol.py             # Pydantic v2 typed-job契约（含ToolMode/SceneMarkModel）、观察白名单与预算追踪器
 │   ├── perception.py           # 零GT原始RGB Set-of-Mark物体/色区检测、放置偏移估计与顶面亮区PCA抓取角估计（~4.3 ms CPU）
 │   ├── runtime.py              # 非特权MuJoCo后端(EGL actor/空桌标定/逆投影)、typed-job引擎、safe_rehome_backend、SQLite账本、HTTP server/client
-│   ├── real_backend.py         # Stage 4 真机RUA v2后端(SO101Arm+DualCameraRig)、真实木桌CIELAB SoM检测、零力矩干跑与单物抓取CLI
+│   ├── real_backend.py         # Stage 4 真机RUA v2后端(SO101Arm+DualCameraRig)、真实木桌CIELAB SoM检测、只读干跑与单物抓取CLI（自动优先加载ACT v4）
+│   ├── fit_tracking.py         # 三条空载轨迹的四轴等效跟踪模型拟合及 MuJoCo 整轨留出验证
+│   ├── act_v4.py               # 方案B Phase 2：多尺度宽瓶/P24柔度死区/桌高/曝光DR仿真环境、补偿专家采集、100题Gate-B压测集与净室打包器
+│   ├── colab_act_v4.ipynb      # 方案B Phase 2：Colab Pro一键自动采集640集+ACT v4训练+双100题（Gate A & Gate B）GT/EdgeSAM准入验收笔记本
 │   ├── sorting_env.py          # 非侵入式SO101SortingEnv、3D->2D投影轮廓/无接触/0.5s稳态评分与套件校验器
 │   ├── sorting_suite.json      # 冻结分类套件（dev 3000..3099 + eval 4000..4099，含SHA-256哈希）
 │   ├── agent_loop.py           # RUA v2高层SoM约束解码(structured_outputs.choice)与低层双模式闭环、ACT v3隔离技能、在线偏置重试与断点续跑评测器
-│   ├── test_rua.py             # Stage 1–4与RUA v2全量单元与集成测试（39/39通过）
+│   ├── test_rua.py             # Stage 1–4、RUA v2与ACT v4全量单元与集成测试（56/56通过）
 │   ├── preflight.py            # 本机环境/双RGB预检与Colab净室打包工具（--pack-colab-bundle [--include-act]）
 │   └── colab_rua_vlm.ipynb     # RUA v2一体化Colab Pro评测与Stage 4真机鉴权隧道Notebook（vLLM+Gate 1/2+Drive断点+Cell 7隧道）
 ├── SO-ARM101_项目技术汇报.docx   # 图文精简版全流程工作汇报（Word）

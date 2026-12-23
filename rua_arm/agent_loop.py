@@ -1189,12 +1189,16 @@ def _pick_steps(
     z_hover_mm: float = 70.0,
     dz_lift_mm: float = 65.0,
     gripper_opening: float = 0.55,
+    object_height_mm: float = 16.0,
+    speed_scale: float = 1.0,
 ):
     if profile == ToolProfile.HYBRID_ACT_SKILL:
         return [ActPickSkillStep(y_norm=y, x_norm=x, max_steps=180)]
-    return [MovePixelStep(y_norm=y, x_norm=x, z_above_table_mm=z, object_height_mm=16,
-                          jaw_yaw_deg=jaw_yaw_deg, gripper_opening=gripper_opening) for z in (z_hover_mm, z_grasp_mm)] + [
-        GripperStep(gripper_opening=0), MoveRelativeStep(dz_mm=dz_lift_mm)]
+    return [MovePixelStep(y_norm=y, x_norm=x, z_above_table_mm=z, object_height_mm=object_height_mm,
+                          jaw_yaw_deg=jaw_yaw_deg, gripper_opening=gripper_opening, speed_scale=speed_scale)
+            for z in (z_hover_mm, z_grasp_mm)] + [
+        GripperStep(gripper_opening=0, speed_scale=speed_scale),
+        MoveRelativeStep(dz_mm=dz_lift_mm, speed_scale=speed_scale)]
 
 
 @dataclass
@@ -1531,11 +1535,33 @@ class _SomState:
             r_cmd = math.hypot(float(xy_cmd[0]), float(xy_cmd[1])) if xy_cmd is not None else 999.0
             dz = 48.0 if r_cmd < 190.0 else 65.0
             zh = 62.0 if r_cmd < 190.0 else 70.0
+            zg = 17.0
+            obj_h = 16.0
+            g_open = 0.55
+            sp = 1.0
+            geom_cfg_fn = getattr(getattr(self.runtime, "backend", None), "geometric_pick_defaults", None)
+            if callable(geom_cfg_fn):
+                gcfg = geom_cfg_fn(mark) or {}
+                zh = float(gcfg.get("z_hover_mm", zh))
+                zg = float(gcfg.get("z_grasp_mm", zg))
+                dz = float(gcfg.get("dz_lift_mm", dz))
+                obj_h = float(gcfg.get("object_height_mm", obj_h))
+                g_open = float(gcfg.get("gripper_opening", g_open))
+                sp = float(gcfg.get("speed_scale", sp))
+                yaw = float(gcfg.get("jaw_yaw_deg", yaw))
             if xy_cmd is not None and float(np.linalg.norm(self.bias)) > 1e-3:
-                pix = self._xy_to_pixel(xy_cmd, obs, object_height_m=0.016)
+                pix = self._xy_to_pixel(xy_cmd, obs, object_height_m=obj_h / 1000.0)
                 if pix is not None:
-                    return _pick_steps(pix[0], pix[1], eff_profile, jaw_yaw_deg=yaw, z_grasp_mm=17.0, z_hover_mm=zh, dz_lift_mm=dz)
-            return _pick_steps(mark.y_norm, mark.x_norm, eff_profile, jaw_yaw_deg=yaw, z_grasp_mm=17.0, z_hover_mm=zh, dz_lift_mm=dz)
+                    return _pick_steps(
+                        pix[0], pix[1], eff_profile, jaw_yaw_deg=yaw,
+                        z_grasp_mm=zg, z_hover_mm=zh, dz_lift_mm=dz,
+                        gripper_opening=g_open, object_height_mm=obj_h, speed_scale=sp,
+                    )
+            return _pick_steps(
+                mark.y_norm, mark.x_norm, eff_profile, jaw_yaw_deg=yaw,
+                z_grasp_mm=zg, z_hover_mm=zh, dz_lift_mm=dz,
+                gripper_opening=g_open, object_height_mm=obj_h, speed_scale=sp,
+            )
         return _pick_steps(mark.y_norm, mark.x_norm, eff_profile)
 
     @staticmethod
@@ -2357,6 +2383,11 @@ class RuaAgentRunner:
 
 def _sorting_prompt_box(backend, front, px, py):
     """Gate sorting-only ACT behavior on visible flat zones in this raw frame."""
+    prompt_box_fn = getattr(backend, "prompt_box_for_pixel", None)
+    if callable(prompt_box_fn):
+        return False, prompt_box_fn(front, px, py)
+    if callable(getattr(backend, "detect_scene_marks", None)):
+        return False, None
     empty = getattr(backend, "empty_table_bgr", None)
     projection = getattr(backend, "get_calibration_projection", None)
     if empty is None or not callable(projection):
@@ -2390,8 +2421,9 @@ def make_act_v3_skill_runner(
     *,
     replan_steps: int = 32,
     home_deg: dict[str, float] | None = None,
+    segmenter: Any | None = None,
 ) -> Callable[[SimRobotBackend, ActPickSkillStep, Callable[[], bool]], StepReceipt]:
-    """Build an isolated zero-GT ACT v3 + EdgeSAM pick skill runner for `HYBRID_ACT_SKILL` runs."""
+    """Build an isolated zero-GT ACT v3/v4 pick skill runner for `HYBRID_ACT_SKILL` runs."""
     import torch
     from eval_sim_policy import (
         _compose_policy_cameras,
@@ -2401,7 +2433,7 @@ def make_act_v3_skill_runner(
         load_policy,
     )
     from sim_env import ALL_JOINTS
-    from visual_prompt_bridge import CrossViewVisualPromptBridge, EdgeSAMSegmenter, InitialPrompt
+    from visual_prompt_bridge import CrossViewVisualPromptBridge, InitialPrompt
 
     policy, preprocessor, postprocessor = load_policy(
         str(policy_path),
@@ -2409,7 +2441,11 @@ def make_act_v3_skill_runner(
         replan_steps=replan_steps,
     )
     img_size = _infer_img_size(policy)
-    bridge = CrossViewVisualPromptBridge(EdgeSAMSegmenter())
+    if segmenter is None:
+        from visual_prompt_bridge import EdgeSAMSegmenter
+
+        segmenter = EdgeSAMSegmenter()
+    bridge = CrossViewVisualPromptBridge(segmenter)
     target_home = dict(home_deg or DEFAULT_HOME_DEG)
 
     def _run_skill(
@@ -2459,14 +2495,19 @@ def make_act_v3_skill_runner(
             bridge.reset_episode(front0, prompt, backend.calibration)
 
             on_replan = getattr(backend, "before_skill_replan", None)
+            on_replan_audit = getattr(backend, "on_skill_replan", None)
             filter_action = getattr(backend, "filter_skill_action", None)
+            map_state = getattr(backend, "map_policy_state", None)
             verify_held = getattr(backend, "is_grasp_held", None)
+            verify_empty = getattr(backend, "is_grasp_empty_missed", None)
+            hold_freeze_cmd: dict[str, float] | None = None
 
             for step_i in range(remaining_steps):
                 if is_fenced():
                     break
                 # Hold the last clamped target once 3 verified lift ticks confirm a solid grasp (prevents late ACT release).
                 if held_steps < 3:
+                    hold_freeze_cmd = None
                     cached = _pop_cached_action(policy)
                     if cached is not None:
                         with torch.inference_mode():
@@ -2474,6 +2515,8 @@ def make_act_v3_skill_runner(
                     else:
                         if step_i > 0 and callable(on_replan):
                             on_replan()
+                        if is_fenced():
+                            break
                         st, cams, _ = backend.capture_snapshot(("front", "wrist"))
                         jdeg = st["joint_deg"]
                         f_mask, w_mask = bridge.update(
@@ -2482,10 +2525,15 @@ def make_act_v3_skill_runner(
                             jdeg,
                             is_initial_step=(step_i == 0),
                         )
+                        if callable(on_replan_audit):
+                            on_replan_audit(step_i, cams["front"], cams["wrist"], f_mask, w_mask, bridge, jdeg, img_size)
+                        if is_fenced():
+                            break
                         cam1_rgb, cam2_rgb, cam3_rgb = _compose_policy_cameras(
                             cams["front"], cams["wrist"], f_mask, w_mask, img_size
                         )
-                        state_vec = np.array([jdeg[j] for j in ALL_JOINTS], dtype=np.float32)
+                        policy_jdeg = map_state(jdeg) if callable(map_state) else jdeg
+                        state_vec = np.array([policy_jdeg[j] for j in ALL_JOINTS], dtype=np.float32)
                         raw_obs = {
                             "observation.state": torch.from_numpy(state_vec),
                             "observation.images.camera1": _to_chw_float(cam1_rgb),
@@ -2503,10 +2551,20 @@ def make_act_v3_skill_runner(
                     else:
                         act_arr = act_out.detach().cpu().numpy().reshape(-1)
                     cmd = {j: float(act_arr[i]) for i, j in enumerate(ALL_JOINTS)}
-                    cmd = _clamp_joints(cmd)
                     if callable(filter_action):
-                        cmd = filter_action(cmd)
-                if callable(clearance):
+                        try:
+                            cmd = filter_action(cmd)
+                        except RuntimeError as exc:
+                            floor_error = str(exc)
+                            break
+                    else:
+                        cmd = _clamp_joints(cmd)
+                elif hold_freeze_cmd is not None:
+                    cmd = dict(hold_freeze_cmd)
+
+                if is_fenced():
+                    break
+                if not callable(filter_action) and callable(clearance):
                     gaps = clearance(np.array([cmd[j] for j in ARM_JOINTS]), previous_grip, cmd["gripper"])
                     if min(gaps.values(), default=0.0) < -0.005:
                         floor_error = f"floor_guard: {gaps}"
@@ -2517,6 +2575,9 @@ def make_act_v3_skill_runner(
                 except StepBudgetExceeded as exc:
                     exc.steps_executed = steps_done  # type: ignore[attr-defined]
                     raise
+                except RuntimeError as exc:
+                    floor_error = str(exc)
+                    break
                 steps_done += 1
                 policy_steps += 1
 
@@ -2530,14 +2591,17 @@ def make_act_v3_skill_runner(
                 grip_meas = float(st_after["gripper"])
                 grip_cmd = float(cmd["gripper"])
                 if callable(verify_held):
+                    actual_sent_grip = getattr(backend, "last_commanded_gripper_pct", None)
+                    eff_grip_cmd = float(actual_sent_grip) if actual_sent_grip is not None else grip_cmd
                     is_held_now, target_held_ticks = verify_held(
                         has_descended=has_descended,
                         z_above_m=z_above,
                         grip_meas=grip_meas,
-                        grip_cmd=grip_cmd,
+                        grip_cmd=eff_grip_cmd,
                         step_i=step_i,
                     )
                 else:
+                    eff_grip_cmd = grip_cmd
                     is_held_now = (
                         has_descended
                         and z_above >= 0.048
@@ -2548,12 +2612,33 @@ def make_act_v3_skill_runner(
                     target_held_ticks = 12
                 if is_held_now:
                     held_steps += 1
+                    if held_steps >= 3 and callable(filter_action) and hold_freeze_cmd is None:
+                        hold_freeze_cmd = {**{j: float(st_after[j]) for j in ARM_JOINTS}, "gripper": eff_grip_cmd}
                     if held_steps >= target_held_ticks:
                         break
                 else:
                     held_steps = 0
-                if (has_zones and has_descended and z_above >= .048 and held_steps == 0
-                        and grip_cmd <= 10. and grip_meas <= 4.):
+                if callable(verify_empty):
+                    is_empty_miss = bool(
+                        verify_empty(
+                            has_descended=has_descended,
+                            z_above_m=z_above,
+                            grip_meas=grip_meas,
+                            grip_cmd=eff_grip_cmd,
+                            step_i=step_i,
+                            held_steps=held_steps,
+                        )
+                    )
+                else:
+                    is_empty_miss = bool(
+                        has_zones
+                        and has_descended
+                        and z_above >= 0.048
+                        and held_steps == 0
+                        and grip_cmd <= 10.0
+                        and grip_meas <= 4.0
+                    )
+                if is_empty_miss:
                     empty_steps += 1
                     if empty_steps >= 6:
                         break

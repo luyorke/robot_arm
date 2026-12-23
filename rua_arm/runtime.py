@@ -886,7 +886,9 @@ class RuaRuntime:
     def _jaw_offset_for_opening(self, opening_01: float, *, continuous: bool = False) -> tuple[float, float, float]:
         op = max(0.0, min(1.0, float(opening_01)))
         if continuous or op >= OPEN_JAW_OFFSET_THRESHOLD:
-            mid_x = self.backend.kin.jaw_kinematics(op * 100.0, span_deg=GRIPPER_SPAN_DEG)["mid_x_m"]
+            span_fn = getattr(self.backend, "gripper_span_deg", None)
+            span_deg = float(span_fn()) if callable(span_fn) else GRIPPER_SPAN_DEG
+            mid_x = self.backend.kin.jaw_kinematics(op * 100.0, span_deg=span_deg)["mid_x_m"]
             return (float(mid_x), 0.0, 0.0)
         return (0.0, 0.0, 0.0)
 
@@ -973,8 +975,12 @@ class RuaRuntime:
             with self._lock:
                 # Never clobber an actively moving job's ctrl / delay queue
                 if self._active_run_id is None and self.mode != ArmMode.MOVING:
-                    self.backend.sync_goal_to_present()
-                    self.backend.set_powered(True)
+                    on_enable = getattr(self.backend, "on_runtime_enable", None)
+                    if callable(on_enable):
+                        on_enable()
+                    else:
+                        self.backend.sync_goal_to_present()
+                        self.backend.set_powered(True)
                     if self.mode == ArmMode.DISABLED:
                         self.mode = ArmMode.HOLDING
                     self.revision += 1
@@ -992,9 +998,14 @@ class RuaRuntime:
             self._stop_active_job(stop_mode="stop", reason=req.reason or "arm_stopped")
             with self._lock:
                 self.backend.last_commanded_gripper_pct = None
-                self.backend.sync_goal_to_present()
-                self.backend.set_powered(True)
-                self.mode = ArmMode.HOLDING
+                on_stop = getattr(self.backend, "on_runtime_stop", None)
+                if callable(on_stop):
+                    on_stop()
+                    self.mode = ArmMode.HOLDING if self.backend.is_powered else ArmMode.DISABLED
+                else:
+                    self.backend.sync_goal_to_present()
+                    self.backend.set_powered(True)
+                    self.mode = ArmMode.HOLDING
                 self.revision += 1
             return self._build_arm_state()
 
@@ -1712,6 +1723,7 @@ class RuaRuntime:
         start_z_above = float(init_tcp[2]) - self.backend.table_z(float(init_tcp[0]), float(init_tcp[1]))
         total_steps = 0
         fenced = False
+        moving_up = False
         target_deg: dict[str, float] = dict(cmd)
 
         for wp_idx, wp_m in enumerate(waypoints_m):
@@ -1760,6 +1772,29 @@ class RuaRuntime:
             if fenced:
                 break
 
+        # Optional real-hardware encoder-feedback gravity-sag trim (no-op on SimRobotBackend).
+        if not fenced and waypoints_m:
+            trim_fn = getattr(self.backend, "cartesian_trim_target", None)
+            if callable(trim_fn):
+                trim_deg = trim_fn(waypoints_m[-1], cmd, float(jaw_yaw_deg), jaw_off, point_down)
+                if trim_deg is not None:
+                    trim_clamped = _clamp_joints(trim_deg)
+                    q_cur = np.array([cmd[j] for j in ARM_JOINTS], dtype=float)
+                    q_trim = np.array([trim_clamped[j] for j in ARM_JOINTS], dtype=float)
+                    trim_up = float(self.backend.kin.tcp(q_trim)[2]) > float(self.backend.kin.tcp(q_cur)[2]) + 0.001
+                    cmd, n_trim, fenced = self._slew_move(
+                        cmd,
+                        trim_clamped,
+                        speed_scale=min(0.6, speed_scale),
+                        is_fenced=is_fenced,
+                        check_floor=True,
+                        recover_floor=moving_up or trim_up,
+                        settle_ticks=2,
+                        max_ticks=16,
+                    )
+                    total_steps += n_trim
+                    target_deg = trim_clamped
+
         tcp_mm, ach_open = self._achieved_pose_summary()
         cmd_rem = (
             max(abs(target_deg[j] - cmd[j]) for j in ARM_JOINTS)
@@ -1801,20 +1836,24 @@ class RuaRuntime:
         else:
             outcome = KnownCommandOutcome.COMPLETED
             detail = ""
-        return (
-            cmd,
-            StepReceipt(
-                step_index=step_index,
-                action=action_name,
-                outcome=outcome,
-                steps_executed=total_steps,
-                achieved_tcp_mm=tcp_mm,
-                achieved_gripper_opening=ach_open,
-                stopped_short=truncated,
-                detail=detail,
-            ),
-            fenced,
+        receipt = StepReceipt(
+            step_index=step_index,
+            action=action_name,
+            outcome=outcome,
+            steps_executed=total_steps,
+            achieved_tcp_mm=tcp_mm,
+            achieved_gripper_opening=ach_open,
+            stopped_short=truncated,
+            detail=detail,
         )
+        if not fenced:
+            on_done = getattr(self.backend, "on_cartesian_step_done", None)
+            if callable(on_done):
+                try:
+                    on_done(step_index, action_name, receipt)
+                except Exception:
+                    pass
+        return cmd, receipt, fenced
 
     def _execute_gripper_step(
         self,
@@ -1903,20 +1942,23 @@ class RuaRuntime:
             if stopped_short
             else ""
         )
-        return (
-            cmd,
-            StepReceipt(
-                step_index=step_index,
-                action=step.action,
-                outcome=outcome,
-                steps_executed=total_steps,
-                achieved_tcp_mm=tcp_mm,
-                achieved_gripper_opening=ach_open,
-                stopped_short=stopped_short,
-                detail=detail,
-            ),
-            False,
+        receipt = StepReceipt(
+            step_index=step_index,
+            action=step.action,
+            outcome=outcome,
+            steps_executed=total_steps,
+            achieved_tcp_mm=tcp_mm,
+            achieved_gripper_opening=ach_open,
+            stopped_short=stopped_short,
+            detail=detail,
         )
+        on_done = getattr(self.backend, "on_cartesian_step_done", None)
+        if callable(on_done):
+            try:
+                on_done(step_index, step.action, receipt)
+            except Exception:
+                pass
+        return cmd, receipt, False
 
     def _execute_rehome_step(
         self,

@@ -2508,6 +2508,62 @@ class TestRuaV2SoMAndHighLevel(unittest.TestCase):
         self.assertTrue(ev["scene_success"], f"Expected high_level HTTP sort success, got {ev}")
 
 
+class TestAirTracking(unittest.TestCase):
+    def test_cylinder_probe_uses_local_geometry_and_preserves_baseline(self) -> None:
+        from rua_arm.act_v4 import CylinderProbe, FIRST_SEED, POSITIONS, SLOT, cylinder
+        from sim_env import ALL_OBJECTS_CATALOG, ALL_JOINTS, OBJECT_CATALOG
+
+        original = OBJECT_CATALOG[SLOT]
+        with cylinder(True), CylinderProbe(tracking=np.tile([1., .5, .06], (4, 1))) as env:
+            gid, = env._obj_geom_ids[SLOT]
+            np.testing.assert_allclose(env.model.geom_size[gid, :2], [.02, .0275])
+            self.assertAlmostEqual(env.model.body_mass[env._obj_body_ids[SLOT]], .035)
+            for i, xy in enumerate(POSITIONS):
+                env.reset(seed=FIRST_SEED+i, target_object=SLOT)
+                np.testing.assert_allclose(env.get_object_pose(SLOT)[0][:2], xy, atol=.001)
+                self.assertEqual(len(env._delay_queue), 0)
+                cmd = dict(env.get_perceived_joint_deg(), shoulder_pan=10.)
+                env.step_joints(cmd, steps=2)
+                self.assertEqual(cmd["shoulder_pan"], 10.)
+                self.assertTrue(0 < env.get_true_joint_deg()["shoulder_pan"] < 10.)
+                self.assertTrue(all(np.isfinite(env.get_true_joint_deg()[j]) for j in ALL_JOINTS))
+        self.assertIs(OBJECT_CATALOG[SLOT], original)
+        self.assertIs(ALL_OBJECTS_CATALOG[SLOT], original)
+        self.assertEqual(original["size"], (.016, .022))
+
+    def test_static_friction_and_time_response(self) -> None:
+        from rua_arm.fit_tracking import servo_step
+
+        self.assertEqual(servo_step(1., 1.1, .1, .07, 2., .5, .05), 1.)
+        # After one time constant the response covers 1 - exp(-1) of the available travel.
+        result = servo_step(0., np.array([-1., 1.]), np.array([-.5, .5]), .05, 2., .5, .05)
+        np.testing.assert_allclose(result, np.array([-1.5, 1.5]) * (1 - np.exp(-1)))
+
+    def test_air_log_alignment_and_invalid_sample(self) -> None:
+        from rua_arm.fit_tracking import load_trace
+        from sim_env import SO101SimEnv, DEFAULT_HOME_DEG
+
+        rows = []
+        for i in range(24):
+            cmd = dict(DEFAULT_HOME_DEG)
+            if 1 <= i <= 20:
+                cmd["shoulder_lift"] += 1.
+            rows.append(dict(step=i+1, region="center", mode="unloaded_air", arm_p=24,
+                             t_s=i*.07, safe_cmd_deg=cmd, z_lifted=False, grip_sync_held=False,
+                             pose_deg=rows[-1]["safe_cmd_deg"] if rows else cmd))
+        with tempfile.TemporaryDirectory() as td, SO101SimEnv() as env:
+            path = Path(td) / "trace.jsonl"
+            path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            trace = load_trace(path, env)
+            np.testing.assert_array_equal(trace.cmd, trace.measured[1:])
+            np.testing.assert_allclose(trace.dt, .07)
+            np.testing.assert_allclose(trace.gravity[:, 0], 0., atol=1e-9)
+            rows[5]["step"] += 1
+            path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "sample"):
+                load_trace(path, env)
+
+
 class TestStage4RealBackend(unittest.TestCase):
     """Offline mock hardware tests for Stage 4 RealRobotBackend, real-desk SoM, and safety invariants."""
 
@@ -2572,6 +2628,89 @@ class TestStage4RealBackend(unittest.TestCase):
             assert m.table_xy_mm is not None
             self.assertTrue(130.0 <= m.table_xy_mm[0] <= 345.0)
             self.assertTrue(-185.0 <= m.table_xy_mm[1] <= 185.0)
+
+    def test_inverted_reference_rejected_before_connect(self) -> None:
+        import cv2
+        from rua_arm import real_backend as real
+
+        calib = self._make_synthetic_table_calib()
+        empty, live, H = self._make_wood_desk_pair(calib)
+        # Asymmetric static scene, like the chair and monitor in the real view.
+        for img in (empty, live):
+            img[:75, :] = 18
+        self.assertEqual(len(real.detect_real_scene_marks(live, empty, H)), 3)
+        wrong = cv2.flip(empty, -1)
+        with self.assertRaisesRegex(ValueError, "180 degrees"):
+            real.detect_real_scene_marks(live, wrong, H)
+        args = real.build_arg_parser().parse_args(["--backend", "offline"])
+        with (patch.object(real, "load_table_calibration", return_value=calib),
+              patch.object(real, "_load_empty_table_image", return_value=wrong),
+              patch.object(real, "make_act_v3_skill_runner"),
+              patch.object(real, "DualCameraRig") as rig,
+              patch.object(real, "SO101Arm") as arm):
+            rig.return_value.__enter__.return_value.read.return_value.image = live
+            with self.assertRaisesRegex(ValueError, "180 degrees"):
+                real._cmd_live_pick(args)
+            arm.assert_not_called()
+
+    def test_read_only_modes_and_missing_fixed_target(self) -> None:
+        from rua_arm import real_backend as real
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            real.build_arg_parser().parse_args(["--dry-run", "--home"])
+        with (patch.object(real, "read_only_diagnose", return_value={"pose_deg": None}),
+              patch.object(real, "DualCameraRig") as rig, self.assertRaises(SystemExit)):
+            real._cmd_capture_empty(real.build_arg_parser().parse_args(["--capture-empty"]))
+        rig.assert_not_called()
+        choice, _ = real.FixedMarkChoiceClient("2").generate_choice(
+            system_instruction="", prompt_text="", images_jpeg_b64={}, choices=["pick 1", "stop"])
+        self.assertEqual(choice, "stop")
+
+    def test_dry_run_uses_live_home_prompt_state_and_projection(self) -> None:
+        import torch
+        from rua_arm import real_backend as real
+        from visual_prompt_bridge import InitialPrompt
+
+        calib = self._make_synthetic_table_calib()
+        empty, live, _ = self._make_wood_desk_pair(calib)
+        motors = {j: {"Torque_Enable": 1} for j in real.ALL_JOINTS}
+        motors["gripper"].update(Min_Position_Limit=2039, Max_Position_Limit=3506)
+        diag = {"pose_deg": dict(real.DEFAULT_HOME_DEG, gripper=11.72), "motors": motors}
+        args = real.build_arg_parser().parse_args(["--dry-run", "--backend", "offline"])
+        mask = np.zeros((240, 320), np.uint8)
+        mask[120:125, 160:165] = 255
+        with (patch.object(real, "load_config", return_value={"gripper_empty_pct": 1.09}),
+              patch.object(real, "load_table_calibration", return_value=calib),
+              patch.object(real, "_load_empty_table_image", return_value=empty),
+              patch.object(real, "read_only_diagnose", return_value=diag),
+              patch.object(real, "DualCameraRig") as rig,
+              patch.object(real, "SO101Arm") as arm,
+              patch("visual_prompt_bridge.CrossViewVisualPromptBridge") as factory,
+              patch("visual_prompt_bridge.EdgeSAMSegmenter"),
+              patch("eval_sim_policy.load_policy") as load,
+              patch("eval_sim_policy._infer_img_size", return_value=224),
+              patch("cv2.imwrite", return_value=True)):
+            rig.return_value.__enter__.return_value.read.return_value.image = live
+            bridge = factory.return_value
+            bridge.wrist_recalibrated = True
+            bridge.p_world_init = np.array([0.25, -0.05, 0.02])
+            bridge.p_world = np.array([0.26, -0.06, 0.02])
+            bridge.update.return_value = (mask, mask)
+            bridge.geom.project_world_to_wrist_px.return_value = (150., 115., .1, 200.)
+            policy = load.return_value
+            policy.select_action.return_value = torch.zeros(6)
+            load.return_value = (policy, lambda x: x, lambda x: x)
+            result = real._cmd_dry_run(args)
+            arm.assert_not_called()
+            prompt = bridge.reset_episode.call_args.args[1]
+            self.assertIsInstance(prompt, InitialPrompt)
+            self.assertIsNotNone(prompt.box_xyxy)
+            self.assertEqual(result["p_world_cm"], [25., -5., 2.])
+            self.assertFalse(bridge.wrist_recalibrated)
+            self.assertEqual(result["projection_minus_mask_px_320"], [-12., -7.])
+            self.assertTrue(result["torque_enabled"])
+            self.assertEqual(result["commands_sent"], 0)
+            state = policy.select_action.call_args.args[0]["observation.state"]
+            self.assertAlmostEqual(float(state[-1]), 12.463, places=3)
 
     def test_real_backend_safety_sync_wrist_shift_and_floor_guard(self) -> None:
         import cv2
@@ -2782,8 +2921,9 @@ class TestStage4RealBackend(unittest.TestCase):
         def _counting_step(cmd: dict[str, float], steps: int = 1) -> int:
             nonlocal tick
             tick += steps
-            arm.pose = {**cmd, "gripper": 28.0 if tick >= 60 else 12.0}
-            return orig_step(arm.pose, steps=steps)
+            executed = orig_step(cmd, steps=steps)
+            arm.pose["gripper"] = 28.0 if tick >= 60 else 12.0
+            return executed
 
         backend.step_joints_safe = _counting_step  # type: ignore[method-assign]
         policy = SimpleNamespace(reset=lambda: None)
@@ -2817,6 +2957,947 @@ class TestStage4RealBackend(unittest.TestCase):
         self.assertEqual(res.tool_rejections, 0)
         # 55 pre-check steps + 6 held ticks = 61 policy steps (stops early before 180!)
         self.assertEqual(tick, 61)
+
+    def test_real_color_classifier_separates_pastel_from_neutral(self) -> None:
+        from rua_arm.real_backend import _classify_real_color
+
+        mask = np.ones((24, 24), dtype=bool)
+        # Pastel lavender/purple bottle (S~41, V~203, LabC~18) must not be mislabeled white
+        pastel_purple = np.full((24, 24, 3), (195, 170, 203), dtype=np.uint8)
+        matte_black = np.full((24, 24, 3), (68, 66, 70), dtype=np.uint8)
+        matte_white = np.full((24, 24, 3), (235, 236, 238), dtype=np.uint8)
+        self.assertEqual(_classify_real_color(pastel_purple, mask), "purple")
+        self.assertEqual(_classify_real_color(matte_black, mask), "black")
+        self.assertEqual(_classify_real_color(matte_white, mask), "white")
+
+    def test_z_lift_floor_guard_preserves_horizontal_slide(self) -> None:
+        from types import SimpleNamespace
+        from arm import SO101Arm
+        from kinematics import ARM_JOINTS, SO101Kinematics
+        from rua_arm.real_backend import RealRobotBackend
+
+        kin = SO101Kinematics()
+
+        class _FloorMockArm:
+            def __init__(self) -> None:
+                self.kin = kin
+                self._limits = {j: (-110.0, 110.0) for j in ARM_JOINTS}
+                self._limits["gripper"] = (0.0, 100.0)
+                self._robot = None
+                self.cfg: dict[str, Any] = {}
+                self._table = {"table_z": 0.006, "plane_abc": [0.006, 0.0, 0.0]}
+                self.sent: list[dict[str, float]] = []
+                q0, _, _ = kin.ik(
+                    np.array([0.208, -0.016, 0.013]),
+                    np.array([0.0, -20.0, 40.0, 70.0, 0.0]),
+                    0.0,
+                    [(-110.0, 110.0)] * 5,
+                    point_down=True,
+                )
+                self.pose = {j: float(q0[i]) for i, j in enumerate(ARM_JOINTS)}
+                self.pose["gripper"] = 28.0
+
+            def _clamp(self, joint: str, val: float) -> float:
+                lo, hi = self._limits[joint]
+                return float(min(max(float(val), lo), hi))
+
+            def _read_pose(self) -> dict[str, float]:
+                return dict(self.pose)
+
+            def _send(self, cmd: dict[str, float]) -> None:
+                self.sent.append(dict(cmd))
+                self.pose = dict(cmd)
+
+            def table_z(self, xy: Any) -> float:
+                return 0.006
+
+            def _gripper_span_deg(self) -> float:
+                return 90.0
+
+            def _floor_clearances(self, q_arm: np.ndarray, start_pct: float, end_pct: float) -> dict[str, float]:
+                return SO101Arm._floor_clearances(self, q_arm, start_pct, end_pct)  # type: ignore[arg-type]
+
+        class _NullRig:
+            def read(self, name: str, max_age_s: float = 1.0) -> Any:
+                return SimpleNamespace(image=np.zeros((480, 640, 3), dtype=np.uint8))
+
+        arm = _FloorMockArm()
+        backend = RealRobotBackend(
+            arm,
+            _NullRig(),
+            table_calib=self._make_synthetic_table_calib(),
+            speed_scale=1.0,
+            max_step_deg=8.0,
+            powered=True,
+            clock_fn=lambda: 0.0,
+            sleep_fn=lambda _: None,
+        )
+        # Command a forward slide to X=21.8cm at Z=6.7mm (grazes moving jaw by ~-5mm on table_z=+6mm)
+        q_tgt, _, _ = kin.ik(
+            np.array([0.218, -0.018, 0.0067]),
+            np.array([arm.pose[j] for j in ARM_JOINTS]),
+            0.0,
+            [(-110.0, 110.0)] * 5,
+            point_down=True,
+        )
+        cmd = {j: float(q_tgt[i]) for i, j in enumerate(ARM_JOINTS)}
+        cmd["gripper"] = 12.0
+        backend.step_joints_safe(cmd, steps=1)
+        q_out = np.array([arm.sent[-1][j] for j in ARM_JOINTS], dtype=float)
+        tcp_out = kin.tcp(q_out)
+        cl_out = arm._floor_clearances(q_out, 12.0, 28.0)
+        # Must preserve forward X slide (~21.8 cm, NOT frozen at 20.8 cm!) AND stay strictly clear >= 0 mm
+        self.assertGreater(tcp_out[0], 0.215)
+        self.assertGreaterEqual(min(cl_out.values()), -1e-4)
+        self.assertEqual(backend.floor_clamps, 1)
+
+    def test_slew_first_z_lift_cures_codex1_forward_freeze_and_logs_telemetry(self) -> None:
+        """Codex #1 A1/A2 P0 counterexample: sagged start + 128.97 deg span + 4.5 deg slew + +20mm X close."""
+        import tempfile
+        from types import SimpleNamespace
+        from arm import SO101Arm
+        from kinematics import ARM_JOINTS, SO101Kinematics
+        from rua_arm.real_backend import RealRobotBackend
+
+        kin = SO101Kinematics()
+        plane_abc = [0.000018027, 0.025704557, -0.029832796]
+
+        class _Codex1Arm:
+            def __init__(self) -> None:
+                self.kin = kin
+                self._limits = {j: (-108.0, 108.0) for j in ARM_JOINTS}
+                self._limits["gripper"] = (0.0, 100.0)
+                self._robot = None
+                self.cfg: dict[str, Any] = {"gripper_empty_pct": 1.09}
+                self._table = {"table_z": 0.00571, "plane_abc": plane_abc}
+                self.sent: list[dict[str, float]] = []
+                q0, _, _ = kin.ik(
+                    np.array([0.198, -0.015, 0.005]),
+                    np.array([0.0, -25.0, 45.0, 70.0, 0.0]),
+                    0.0,
+                    [(-108.0, 108.0)] * 5,
+                    point_down=True,
+                )
+                self.pose = {j: float(q0[i]) for i, j in enumerate(ARM_JOINTS)}
+                self.pose["gripper"] = 33.0
+
+            def _clamp(self, joint: str, val: float) -> float:
+                lo, hi = self._limits[joint]
+                return float(min(max(float(val), lo), hi))
+
+            def _read_pose(self) -> dict[str, float]:
+                return dict(self.pose)
+
+            def _read_gripper_load(self) -> int:
+                return 0
+
+            def _send(self, cmd: dict[str, float]) -> None:
+                self.sent.append(dict(cmd))
+                self.pose = dict(cmd)
+
+            def table_z(self, xy: Any) -> float:
+                return float(plane_abc[0] + plane_abc[1] * float(xy[0]) + plane_abc[2] * float(xy[1]))
+
+            def _gripper_span_deg(self) -> float:
+                return 128.967
+
+            def _floor_clearances(self, q_arm: np.ndarray, start_pct: float, end_pct: float) -> dict[str, float]:
+                return SO101Arm._floor_clearances(self, q_arm, start_pct, end_pct)  # type: ignore[arg-type]
+
+        class _NullRig:
+            def read(self, name: str, max_age_s: float = 1.0) -> Any:
+                return SimpleNamespace(image=np.zeros((480, 640, 3), dtype=np.uint8))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            telem_path = Path(tmp) / "telemetry.jsonl"
+            arm = _Codex1Arm()
+            backend = RealRobotBackend(
+                arm,
+                _NullRig(),
+                table_calib=self._make_synthetic_table_calib(),
+                speed_scale=1.0,
+                max_step_deg=4.5,
+                powered=True,
+                telemetry_path=telem_path,
+                clock_fn=lambda: 0.0,
+                sleep_fn=lambda _: None,
+            )
+            q_tgt, _, _ = kin.ik(
+                np.array([0.218, -0.015, 0.005]),
+                np.array([arm.pose[j] for j in ARM_JOINTS]),
+                0.0,
+                [(-108.0, 108.0)] * 5,
+                point_down=True,
+            )
+            cmd = {j: float(q_tgt[i]) for i, j in enumerate(ARM_JOINTS)}
+            cmd["gripper"] = 0.0
+            for _ in range(6):
+                backend.step_joints_safe(cmd, steps=1)
+            backend.flush_telemetry()
+
+            q_final = np.array([arm.sent[-1][j] for j in ARM_JOINTS], dtype=float)
+            tcp_final = kin.tcp(q_final)
+            cl_final = arm._floor_clearances(q_final, arm.sent[-1]["gripper"], arm.sent[-1]["gripper"])
+            # Must NOT freeze at 198.15 mm — must reach >= 214 mm (+16 mm forward slide) and clear floor!
+            self.assertGreaterEqual(float(tcp_final[0]), 0.214)
+            self.assertGreaterEqual(min(cl_final.values()), -2e-4)
+            # Telemetry JSONL must record all 6 steps with raw, safe, and measured pose/tcp/clearances
+            self.assertTrue(telem_path.is_file())
+            rows = [json.loads(line) for line in telem_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(rows), 6)
+            self.assertIn("clearances_mm", rows[0])
+            self.assertIn("tcp_safe_mm", rows[-1])
+
+    def test_gripper_span_mapping_aligns_129deg_real_to_110deg_policy(self) -> None:
+        from types import SimpleNamespace
+        from kinematics import ARM_JOINTS, SO101Kinematics
+        from rua_arm.real_backend import RealRobotBackend
+
+        kin = SO101Kinematics()
+
+        class _SpanArm:
+            def __init__(self) -> None:
+                self.kin = kin
+                self._limits = {j: (-100.0, 100.0) for j in ARM_JOINTS}
+                self._limits["gripper"] = (0.0, 100.0)
+                self._robot = None
+                self.cfg = {"gripper_empty_pct": 1.09}
+                self.pose = {j: 0.0 for j in ARM_JOINTS}
+                self.pose["gripper"] = 40.75
+
+            def _clamp(self, joint: str, val: float) -> float:
+                lo, hi = self._limits[joint]
+                return float(min(max(float(val), lo), hi))
+
+            def _read_pose(self) -> dict[str, float]:
+                return dict(self.pose)
+
+            def table_z(self, xy: Any) -> float:
+                return 0.0
+
+            def _gripper_span_deg(self) -> float:
+                return 128.967
+
+        backend = RealRobotBackend(
+            _SpanArm(),
+            SimpleNamespace(read=lambda *a, **k: SimpleNamespace(image=np.zeros((240, 320, 3), dtype=np.uint8))),
+            table_calib=self._make_synthetic_table_calib(),
+            powered=True,
+        )
+        # Policy 46.5% on 110 deg = 51.15 deg physical opening above closed empty baseline (1.09%)
+        real_pct = backend.policy_to_real_gripper_pct(46.5)
+        phys_deg_real = (real_pct - 1.09) / 100.0 * 128.967
+        self.assertAlmostEqual(phys_deg_real, 46.5 / 100.0 * 110.0, places=2)
+        # Round-trip back to policy observation state must recover 46.5%
+        self.assertAlmostEqual(backend.real_to_policy_gripper_pct(real_pct), 46.5, places=2)
+
+    def test_stop_preserves_squeezing_gripper_torque_and_enable_preserves_home_hold(self) -> None:
+        from types import SimpleNamespace
+        from kinematics import ARM_JOINTS, SO101Kinematics
+        from rua_arm.protocol import ArmMode, ControlCommandRequest, ToolProfile
+        from rua_arm.real_backend import RealRobotBackend
+        from rua_arm.runtime import RuaRuntime
+        from sim_env import DEFAULT_HOME_DEG
+
+        kin = SO101Kinematics()
+
+        class _FakeBus:
+            def __init__(self) -> None:
+                self.torque_enabled = True
+                # Crisp Home Goal_Position vs sagged Present_Position (+40 ticks sag on shoulder_lift)
+                self.present = {j: 2048 for j in ARM_JOINTS}
+                self.present["gripper"] = 2450  # ~28% held bottle
+                self.goal = dict(self.present)
+                self.goal["shoulder_lift"] = 2008  # holding against gravity
+                self.goal["gripper"] = 2040        # 0% firm squeeze!
+
+            def sync_read(self, reg: str, normalize: bool = False) -> dict[str, int]:
+                return dict(self.present if reg == "Present_Position" else self.goal)
+
+            def sync_write(self, reg: str, vals: dict[str, int], normalize: bool = False) -> None:
+                if reg == "Goal_Position":
+                    self.goal.update({k: int(v) for k, v in vals.items()})
+
+            def enable_torque(self) -> None:
+                self.torque_enabled = True
+
+            def disable_torque(self) -> None:
+                self.torque_enabled = False
+
+        bus = _FakeBus()
+
+        class _BusArm:
+            def __init__(self) -> None:
+                self.kin = kin
+                self._limits = {j: (-108.0, 108.0) for j in ARM_JOINTS}
+                self._limits["gripper"] = (0.0, 100.0)
+                self._robot = SimpleNamespace(bus=bus)
+                self.cfg = {"gripper_empty_pct": 1.09}
+                self.pose = dict(DEFAULT_HOME_DEG)
+                self.pose["shoulder_lift"] = -62.5  # sagged 2.5 deg
+                self.pose["gripper"] = 28.0
+
+            def _clamp(self, joint: str, val: float) -> float:
+                lo, hi = self._limits[joint]
+                return float(min(max(float(val), lo), hi))
+
+            def _read_pose(self) -> dict[str, float]:
+                return dict(self.pose)
+
+            def table_z(self, xy: Any) -> float:
+                return 0.0
+
+            def _gripper_span_deg(self) -> float:
+                return 128.967
+
+        arm = _BusArm()
+        backend = RealRobotBackend(
+            arm,
+            SimpleNamespace(read=lambda *a, **k: SimpleNamespace(image=np.zeros((240, 320, 3), dtype=np.uint8))),
+            table_calib=self._make_synthetic_table_calib(),
+            powered=True,
+        )
+        rt = RuaRuntime(backend, tool_profile=ToolProfile.GEOMETRIC_ONLY)
+        try:
+            # 1) Initial enable on already-powered arm at episode start must NOT overwrite Home hold goal (2008)!
+            rt.control(ControlCommandRequest(command="enable", reason="episode_start"))
+            self.assertEqual(bus.goal["shoulder_lift"], 2008)
+
+            # 2) Simulate active squeeze (sent 0% goal while measured is 28% on bottle), then stop!
+            backend._last_sent_gripper_pct = 0.0
+            backend.last_commanded_gripper_pct = 0.0
+            rt.control(ControlCommandRequest(command="stop", reason="user_stop"))
+            # Arm joints must freeze at Present (2048), while squeezing gripper Goal (2040) MUST stay intact!
+            self.assertEqual(bus.goal["shoulder_lift"], 2048)
+            self.assertEqual(bus.goal["gripper"], 2040)
+            self.assertIsNone(backend.last_commanded_gripper_pct)
+
+            # 3) When disabled (unpowered), stop must NOT re-enable torque!
+            rt.control(ControlCommandRequest(command="disable"))
+            self.assertFalse(bus.torque_enabled)
+            st_after_stop = rt.control(ControlCommandRequest(command="stop"))
+            self.assertFalse(bus.torque_enabled)
+            self.assertEqual(st_after_stop.mode, ArmMode.DISABLED)
+        finally:
+            rt.close()
+
+    def test_act_skill_rechecks_fence_uses_filtered_grip_cmd_and_exits_empty_close(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import torch
+        from kinematics import ARM_JOINTS, SO101Kinematics
+        from rua_arm.agent_loop import make_act_v3_skill_runner
+        from rua_arm.protocol import ActPickSkillStep, KnownCommandOutcome
+        from rua_arm.real_backend import RealRobotBackend
+        from sim_env import DEFAULT_HOME_DEG
+
+        kin = SO101Kinematics()
+
+        class _SkillArm:
+            def __init__(self) -> None:
+                self.kin = kin
+                self._limits = {j: (-108.0, 108.0) for j in ARM_JOINTS}
+                self._limits["gripper"] = (0.0, 100.0)
+                self._robot = None
+                self.cfg = {"gripper_empty_pct": 1.09}
+                self.pose = dict(DEFAULT_HOME_DEG)
+                self.sent: list[dict[str, float]] = []
+
+            def _clamp(self, joint: str, val: float) -> float:
+                lo, hi = self._limits[joint]
+                return float(min(max(float(val), lo), hi))
+
+            def _read_pose(self) -> dict[str, float]:
+                return dict(self.pose)
+
+            def _read_gripper_load(self) -> int:
+                return 0
+
+            def classify_grasp(self, meas: float, load: Any, goal_pct: float = 0.0) -> dict[str, Any]:
+                # Real arm.classify_grasp rule: held iff meas > max(empty_pct, goal_pct) + 3.5
+                return {"held": float(meas) > max(1.09, float(goal_pct)) + 3.5, "aperture_pct": meas}
+
+            def _send(self, cmd: dict[str, float]) -> None:
+                self.sent.append(dict(cmd))
+                self.pose = dict(cmd)
+
+            def table_z(self, xy: Any) -> float:
+                return 0.0
+
+            def _gripper_span_deg(self) -> float:
+                return 128.967
+
+            def _floor_clearances(self, q_arm: np.ndarray, start_pct: float, end_pct: float) -> dict[str, float]:
+                return {"fixed jaw": 0.05, "moving jaw": 0.05}
+
+        rig = SimpleNamespace(read=lambda *a, **k: SimpleNamespace(image=np.zeros((240, 320, 3), dtype=np.uint8)))
+
+        # Case A: Fence triggered DURING replan must send ZERO commands afterward!
+        arm_a = _SkillArm()
+        backend_a = RealRobotBackend(
+            arm_a, rig, table_calib=self._make_synthetic_table_calib(),
+            powered=True, clock_fn=lambda: 0.0, sleep_fn=lambda _: None,
+        )
+        fenced_flag = False
+
+        def _trip_fence_on_replan(*args: Any, **kwargs: Any) -> None:
+            nonlocal fenced_flag
+            fenced_flag = True
+
+        backend_a.on_skill_replan = _trip_fence_on_replan  # type: ignore[method-assign]
+        home_vec = torch.tensor([DEFAULT_HOME_DEG[j] for j in [*ARM_JOINTS, "gripper"]], dtype=torch.float32)
+        fake_bridge = SimpleNamespace(
+            reset_episode=lambda *a, **k: None,
+            update=lambda *a, **k: (np.zeros((240, 320), dtype=np.uint8), np.zeros((240, 320), dtype=np.uint8)),
+            wrist_recalibrated=False,
+            p_world_init=np.array([0.24, 0.0, 0.015]),
+            p_world=np.array([0.24, 0.0, 0.015]),
+        )
+        fake_policy = SimpleNamespace(reset=lambda: None, select_action=lambda b: home_vec)
+        with (
+            patch("eval_sim_policy.load_policy", return_value=(fake_policy, lambda x: x, lambda a: a)),
+            patch("eval_sim_policy._infer_img_size", return_value=224),
+            patch("eval_sim_policy._pop_cached_action", return_value=None),
+            patch("visual_prompt_bridge.EdgeSAMSegmenter"),
+            patch("visual_prompt_bridge.CrossViewVisualPromptBridge", return_value=fake_bridge),
+        ):
+            runner_fn = make_act_v3_skill_runner()
+            rec_a = runner_fn(backend_a, ActPickSkillStep(x_norm=500.0, y_norm=500.0, max_steps=32), lambda: fenced_flag)
+        self.assertEqual(rec_a.outcome, KnownCommandOutcome.CANCELED)
+        self.assertEqual(len(arm_a.sent), 0)
+
+        # Case B: Mid-close (ACT requests 0%, slew actually sends 21%, encoder reads 21%) must NOT false-positive held,
+        # AND once empty-closed (meas=1.5%, z>=4.5cm after descent), must early-exit around ~75 steps instead of 180!
+        arm_b = _SkillArm()
+        backend_b = RealRobotBackend(
+            arm_b, rig, table_calib=self._make_synthetic_table_calib(),
+            powered=True, clock_fn=lambda: 0.0, sleep_fn=lambda _: None,
+        )
+        q_low, _, _ = kin.ik(np.array([0.22, 0.0, 0.020]), np.array([0, -30, 40, 75, 0.0]), 0.0, [(-108, 108)] * 5, point_down=True)
+        low_vec = torch.tensor([*[float(x) for x in q_low], 0.0], dtype=torch.float32)
+        high_empty_vec = torch.tensor([*[DEFAULT_HOME_DEG[j] for j in ARM_JOINTS], 0.0], dtype=torch.float32)
+        call_step = 0
+
+        def _scripted_step(cmd_in: dict[str, float], steps: int = 1) -> int:
+            nonlocal call_step
+            call_step += 1
+            if call_step <= 62:
+                # Slew-limited mid-close at Z=2cm..6cm: actual sent gripper is 21.0%, encoder is 21.0% (NOT holding!)
+                arm_b.pose = {j: float(DEFAULT_HOME_DEG[j]) if call_step >= 56 else float(q_low[i]) for i, j in enumerate(ARM_JOINTS)}
+                arm_b.pose["gripper"] = 21.0
+                backend_b.last_commanded_gripper_pct = 21.0
+            else:
+                # Lifted at Home Z (~10 cm) with empty closed jaws (1.5%)
+                arm_b.pose = {j: float(DEFAULT_HOME_DEG[j]) for j in ARM_JOINTS}
+                arm_b.pose["gripper"] = 1.5
+                backend_b.last_commanded_gripper_pct = 0.0
+            return 1
+
+        backend_b.step_joints_safe = _scripted_step  # type: ignore[method-assign]
+        with (
+            patch("eval_sim_policy.load_policy", return_value=(fake_policy, lambda x: x, lambda a: a)),
+            patch("eval_sim_policy._infer_img_size", return_value=224),
+            patch("eval_sim_policy._pop_cached_action", side_effect=lambda p: low_vec if call_step < 55 else high_empty_vec),
+            patch("visual_prompt_bridge.EdgeSAMSegmenter"),
+            patch("visual_prompt_bridge.CrossViewVisualPromptBridge", return_value=fake_bridge),
+        ):
+            runner_b = make_act_v3_skill_runner()
+            rec_b = runner_b(backend_b, ActPickSkillStep(x_norm=500.0, y_norm=500.0, max_steps=180), lambda: False)
+        self.assertIn('"held_verified": false', rec_b.detail)
+        self.assertLessEqual(rec_b.steps_executed, 80)
+
+    def test_non_home_som_masks_moved_arm_preserves_turn1_preview_and_supplies_box(self) -> None:
+        import tempfile
+        from types import SimpleNamespace
+        import cv2
+        from kinematics import ARM_JOINTS, SO101Kinematics
+        from rua_arm.real_backend import RealRobotBackend
+        from sim_env import DEFAULT_HOME_DEG
+
+        kin = SO101Kinematics()
+        empty = np.full((240, 320, 3), (185, 198, 210), dtype=np.uint8)
+        scene_home = empty.copy()
+        # Real purple bottle at pixel (160, 130)
+        cv2.circle(scene_home, (160, 130), 11, (195, 165, 205), -1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            preview_path = Path(tmp) / "real_rua_som_preview.jpg"
+
+            class _SomArm:
+                def __init__(self) -> None:
+                    self.kin = kin
+                    self._limits = {j: (-108.0, 108.0) for j in ARM_JOINTS}
+                    self._limits["gripper"] = (0.0, 100.0)
+                    self._robot = None
+                    self.cfg = {}
+                    self.pose = dict(DEFAULT_HOME_DEG)
+
+                def _clamp(self, joint: str, val: float) -> float:
+                    return float(val)
+
+                def _read_pose(self) -> dict[str, float]:
+                    return dict(self.pose)
+
+                def table_z(self, xy: Any) -> float:
+                    return 0.0
+
+                def _gripper_span_deg(self) -> float:
+                    return 128.967
+
+            arm = _SomArm()
+            backend = RealRobotBackend(
+                arm,
+                SimpleNamespace(read=lambda *a, **k: SimpleNamespace(image=scene_home)),
+                table_calib=self._make_synthetic_table_calib(),
+                empty_table_bgr=empty,
+                save_som_preview=preview_path,
+                powered=True,
+            )
+            # 1) Turn-1 Home: detects 1 purple mark, writes preview_path, and returns clean padded box_xyxy
+            marks_home = backend.detect_scene_marks(scene_home)
+            self.assertEqual(len(marks_home), 1)
+            self.assertTrue(preview_path.is_file())
+            turn1_bytes = preview_path.read_bytes()
+            box = backend.prompt_box_for_pixel(scene_home, 160.0, 130.0)
+            self.assertIsNotNone(box)
+            assert box is not None
+            self.assertLess(box[0], 155.0)
+            self.assertGreater(box[2], 165.0)
+
+            # 2) Step-0 bridge recalibration guard: resets premature Home wrist_recalibrated to False
+            fake_bridge = SimpleNamespace(
+                wrist_recalibrated=True,
+                p_world_init=np.array([0.245, -0.023, 0.015]),
+                p_world=np.array([0.260, -0.045, 0.015]),
+            )
+            backend.on_skill_replan(0, scene_home, scene_home, None, None, fake_bridge, arm.pose, 224)
+            self.assertFalse(fake_bridge.wrist_recalibrated)
+            np.testing.assert_allclose(fake_bridge.p_world, fake_bridge.p_world_init)
+
+            # 3) Turn-2 Non-Home: arm moved over workspace (X=22cm, Y=0cm, Z=4cm) casting a dark/white blob at TCP projection!
+            q_moved, _, _ = kin.ik(np.array([0.22, 0.0, 0.04]), np.array([0, -25, 35, 75, 0.0]), 0.0, [(-108, 108)] * 5, point_down=True)
+            for i, j in enumerate(ARM_JOINTS):
+                arm.pose[j] = float(q_moved[i])
+            tcp_moved = kin.tcp(q_moved)
+            yn, xn = backend.table_xy_m_to_pixel_norm(float(tcp_moved[0]), float(tcp_moved[1]), object_height_m=float(tcp_moved[2]))
+            ax, ay = int(round(xn / 1000.0 * 320)), int(round(yn / 1000.0 * 240))
+            scene_moved = scene_home.copy()
+            # Paint fake black wrist servo blob right at the moved arm's projected pixel
+            cv2.circle(scene_moved, (ax, ay), 12, (40, 40, 42), -1)
+            marks_moved = backend.detect_scene_marks(scene_moved)
+            # Moved arm servo blob MUST be masked out (only the real purple bottle remains, or 0 black marks!),
+            # AND Turn-1 preview_path bytes MUST remain preserved untouched!
+            self.assertEqual([m.approx_color for m in marks_moved if m.approx_color == "black"], [])
+            self.assertEqual(preview_path.read_bytes(), turn1_bytes)
+
+    def test_pure_rua_geometric_pick_span_sag_trim_and_cli(self) -> None:
+        from types import SimpleNamespace
+        import cv2
+        from kinematics import ARM_JOINTS, SO101Kinematics
+        from rua_arm.real_backend import RealRobotBackend, build_arg_parser
+
+        # 1) CLI exposes pure-RUA geometric_only flags cleanly
+        args = build_arg_parser().parse_args(
+            [
+                "--tool-profile", "geometric_only",
+                "--geom-hover-mm", "92",
+                "--geom-grasp-mm", "22",
+                "--geom-obj-height-mm", "24",
+                "--geom-open", "0.60",
+                "--geom-lift-mm", "65",
+            ]
+        )
+        self.assertEqual(args.tool_profile, "geometric_only")
+        self.assertAlmostEqual(args.geom_hover_mm, 92.0)
+        self.assertAlmostEqual(args.geom_grasp_mm, 22.0)
+        self.assertAlmostEqual(args.geom_obj_height_mm, 24.0)
+        self.assertAlmostEqual(args.geom_open, 0.60)
+
+        kin = SO101Kinematics()
+
+        class _BottleArm:
+            def __init__(self) -> None:
+                self.kin = kin
+                self.cfg = {"gripper_empty_pct": 1.09}
+                self._limits = {j: (-110.0, 110.0) for j in ARM_JOINTS}
+                self._limits["gripper"] = (0.0, 100.0)
+                self.pose = dict(DEFAULT_HOME_DEG)
+                self._robot = None
+                self.sent: list[dict[str, float]] = []
+
+            def _gripper_span_deg(self) -> float:
+                return 128.97
+
+            def _clamp(self, joint: str, val: float) -> float:
+                lo, hi = self._limits[joint]
+                return float(max(lo, min(hi, float(val))))
+
+            def table_z(self, xy: Any) -> float:
+                return 0.006
+
+            def _floor_clearances(self, q5: np.ndarray, g_lo: float, g_hi: float) -> dict[str, float]:
+                tcp = self.kin.tcp(np.asarray(q5, dtype=float))
+                return {"tcp": float(tcp[2]) - 0.006 - 0.002}
+
+            def _read_pose(self) -> dict[str, float]:
+                return dict(self.pose)
+
+            def _read_gripper_load(self) -> float:
+                return -220.0 if self.pose["gripper"] >= 28.0 else 0.0
+
+            def _send(self, cmd: dict[str, float]) -> None:
+                self.sent.append(dict(cmd))
+                for j in ARM_JOINTS:
+                    # Simulate realistic P=24 downward gravity sag (+1.8 deg shoulder_lift, +1.5 deg elbow_flex -> ~6-7mm Z drop)
+                    sag = 1.8 if j == "shoulder_lift" else (1.5 if j == "elbow_flex" else 0.0)
+                    self.pose[j] = float(cmd[j]) + sag
+                # Bottle physically blocks gripper at 30% when commanded closed below 30%
+                self.pose["gripper"] = max(30.0, float(cmd["gripper"])) if float(cmd["gripper"]) < 25.0 else float(cmd["gripper"])
+
+        H = np.array([[0.0, 0.001, 0.12], [0.001, 0.0, -0.16], [0.0, 0.0, 1.0]], dtype=np.float64)
+        calib = {"H": H.tolist(), "image_size": [320, 240], "plane_abc": [0.006, 0.0, 0.0]}
+        empty = np.full((240, 320, 3), (170, 190, 205), dtype=np.uint8)
+        scene = empty.copy()
+        cv2.circle(scene, (160, 130), 14, (185, 85, 195), -1)  # purple bottle at table_xy=(250, 0) mm
+
+        class _Rig:
+            def read(self, name: str, max_age_s: float = 1.0) -> Any:
+                return SimpleNamespace(image=scene.copy())
+
+        arm = _BottleArm()
+        with tempfile.TemporaryDirectory(prefix="rua_geom_real_") as tmp:
+            preview_p = Path(tmp) / "som.jpg"
+            backend = RealRobotBackend(
+                arm,
+                _Rig(),
+                table_calib=calib,
+                empty_table_bgr=empty,
+                speed_scale=1.0,
+                max_episode_steps=260,
+                save_som_preview=preview_p,
+                geom_hover_mm=90.0,
+                geom_grasp_mm=22.0,
+                geom_obj_height_mm=22.0,
+                geom_open=0.58,
+                geom_lift_mm=65.0,
+                clock_fn=lambda: 0.0,
+                sleep_fn=lambda _: None,
+            )
+            rt = RuaRuntime(backend, tool_profile=ToolProfile.GEOMETRIC_ONLY, act_skill_runner=None)
+
+            # 2) Jaw offset uses calibrated 128.97 deg span (larger mid_x than default 110 deg)
+            off_real = rt._jaw_offset_for_opening(0.58)
+            off_sim = kin.jaw_kinematics(58.0, span_deg=110.0)["mid_x_m"]
+            self.assertGreater(off_real[0], off_sim + 0.002)
+
+            # 3) Cartesian sag trim corrects >2mm encoder deficit and skips <2mm error
+            wp = np.array([0.24, 0.0, 0.09], dtype=float)
+            q_nom, _, _ = kin.ik(wp, np.array([0, -40, 40, 60, 0], dtype=float), 0.0, [(-110, 110)] * 5, point_down=True, jaw_offset_m=off_real)
+            cmd_nom = {j: float(q_nom[i]) for i, j in enumerate(ARM_JOINTS)}
+            cmd_nom["gripper"] = 58.0
+            arm._send(cmd_nom)  # introduces sag in arm.pose
+            trimmed = backend.cartesian_trim_target(wp, cmd_nom, 0.0, off_real, True)
+            self.assertIsNotNone(trimmed)
+            assert trimmed is not None
+            self.assertLessEqual(max(abs(trimmed[j] - cmd_nom[j]) for j in ARM_JOINTS), 6.01)
+
+            # 4) Full high_level geometric_only pick (zero EdgeSAM, zero ACT) holds bottle and lifts cleanly
+            arm.pose = dict(DEFAULT_HOME_DEG)
+            choices_out = ["pick 1", "finish"]
+
+            class _Choice2:
+                model = "offline-geom"
+
+                def generate_choice(self, **kwargs: Any) -> tuple[str, RequestUsageRecord]:
+                    ch = choices_out.pop(0)
+                    self.last_choices = list(kwargs["choices"])
+                    return ch, RequestUsageRecord(request_index=1, ok=True, input_tokens=0, output_tokens=1)
+
+            runner = RuaAgentRunner(
+                model_client=_Choice2(),  # type: ignore[arg-type]
+                tool_profile=ToolProfile.GEOMETRIC_ONLY,
+                tool_mode=ToolMode.HIGH_LEVEL,
+                raw_runtime=rt,
+                allow_recovery=False,
+                enable_place_retry=False,
+            )
+            ep = runner.run_episode(task_instruction="Pick up the purple bottle.", robot_client=rt)
+            self.assertEqual(ep.termination_reason, "model_finish")
+            self.assertEqual(ep.act_skill_invocations, 0)
+            self.assertEqual(ep.jobs_completed, 1)
+            # Final grip command stayed closed (0.0) while measured gripper stalled at bottle width (30%)
+            self.assertIsNotNone(backend.last_commanded_gripper_pct)
+            assert backend.last_commanded_gripper_pct is not None
+            self.assertLessEqual(float(backend.last_commanded_gripper_pct), 1.0)
+            self.assertGreaterEqual(arm.pose["gripper"], 28.0)
+            geom_strip = preview_p.with_name("real_rua_geom_filmstrip.jpg")
+            self.assertTrue(geom_strip.is_file())
+            rt.close()
+
+    def test_real_two_zone_white_paper_core_body_and_sort_spots(self) -> None:
+        """Pure-RUA real two-zone sorting: white paper zone, on-paper object, wired hub core-body & spot planning."""
+        import cv2
+        from kinematics import SO101Kinematics
+        from rua_arm import real_backend as real
+
+        H = np.array([[0.0, 0.001, 0.12], [0.001, 0.0, -0.16], [0.0, 0.0, 1.0]], dtype=np.float64)
+        H_inv = np.linalg.inv(H)
+        empty = np.full((240, 320, 3), (175, 190, 200), dtype=np.uint8)
+        frame = empty.copy()
+        # Large white paper sheet on left side (table x=180..310mm, y=-130..-20mm -> px x=30..140, y=60..190)
+        cv2.rectangle(frame, (30, 60), (140, 190), (248, 248, 248), -1)
+        # Purple bottle sitting ON TOP of the white paper sheet
+        cv2.circle(frame, (85, 110), 14, (190, 115, 185), -1)
+        # Elongated black USB hub on bare wood + thin curled cable loop attached on the side
+        cv2.rectangle(frame, (175, 72), (191, 130), (22, 22, 22), -1)
+        cv2.polylines(
+            frame,
+            [np.array([[191, 128], [202, 134], [206, 112], [193, 98]], dtype=np.int32)],
+            False,
+            (25, 25, 25),
+            2,
+        )
+
+        geom_out: dict[str, Any] = {}
+        marks = real.detect_real_scene_marks(frame, empty, H, None, calib_size=(320, 240), out_geom=geom_out)
+        objs = [m for m in marks if m.kind == "object"]
+        zones = [m for m in marks if m.kind == "zone"]
+        self.assertEqual(len(objs), 2)
+        self.assertEqual(len(zones), 1)
+        self.assertEqual(zones[0].id, "Z1")
+        self.assertEqual(zones[0].approx_color, "white")
+
+        purple = next(m for m in objs if m.approx_color == "purple")
+        black = next(m for m in objs if m.approx_color == "black")
+        self.assertTrue(geom_out[purple.id]["on_white_zone"])
+        self.assertFalse(geom_out[black.id]["on_white_zone"])
+        # Distance-transform core strips thin side cable: black hub x stays on solid body (~183 px -> y_mm ~ +23)
+        self.assertAlmostEqual(black.x_norm / 1000.0 * 320.0, 183.0, delta=4.0)
+        self.assertGreaterEqual(float(geom_out[black.id]["aspect"]), 1.75)
+
+        # Rule parsing & spot planners verify IK inside ARM_LIMITS
+        self.assertEqual(real._parse_sort_rules("purple->wood,black->white"), [("purple", "wood"), ("black", "white")])
+        kin = SO101Kinematics()
+        wood_pt = real._find_open_wood_spot_mm(
+            kin, lambda x, y: 0.0, H_inv, marks, geom_out.get("_paper_hull_mask"), (240, 320)
+        )
+        white_res = real._find_white_zone_spot_mm(
+            kin, lambda x, y: 0.0, H, marks, geom_out.get("_paper_hull_mask"), (240, 320), ignore_colors=("purple",)
+        )
+        self.assertIsNotNone(wood_pt)
+        self.assertIsNotNone(white_res)
+        # CLI parser accepts --sort-real and --sort-rules alongside --dry-run
+        parsed = real.build_arg_parser().parse_args(["--sort-real", "--dry-run", "--sort-rules", "purple->wood,black->white"])
+        self.assertTrue(parsed.sort_real)
+        self.assertTrue(parsed.dry_run)
+        self.assertEqual(parsed.sort_rules, "purple->wood,black->white")
+
+    def test_act_v4_wrist_fov_crop_and_fast_zero_edgesam_segmenter(self) -> None:
+        """ACT v4 1.56x lossless wrist FOV crop & ~6ms zero-EdgeSAM FastRealForegroundSegmenter."""
+        import cv2
+        from rua_arm import real_backend as real
+
+        # 1) 1.56x wrist crop magnifies object area by ~1.56^2 (~2.43x) cleanly from native 640x480
+        src_640 = np.full((480, 640, 3), (185, 195, 200), dtype=np.uint8)
+        cv2.circle(src_640, (292, 216), 30, (190, 95, 190), -1)  # centered at (320-28, 240-24) -> shift (14,12)
+        out_1x = real.crop_align_wrist_320(src_640, (14.0, 12.0), fov_zoom=1.0)
+        out_156 = real.crop_align_wrist_320(src_640, (14.0, 12.0), fov_zoom=1.56)
+        self.assertEqual(out_156.shape, (240, 320, 3))
+        area_1x = int(((out_1x[:, :, 1] < 140) & (out_1x[:, :, 0] > 150)).sum())
+        area_156 = int(((out_156[:, :, 1] < 140) & (out_156[:, :, 0] > 150)).sum())
+        self.assertGreater(area_156 / max(1, area_1x), 2.1)
+        # Circle shifted by (14, 12) lands dead-center at (160, 120) with zero border artifact
+        ys, xs = np.nonzero((out_156[:, :, 1] < 140) & (out_156[:, :, 0] > 150))
+        self.assertAlmostEqual(float(xs.mean()), 160.0, delta=2.0)
+        self.assertAlmostEqual(float(ys.mean()), 120.0, delta=2.0)
+
+        # 2) FastRealForegroundSegmenter captures two-tone bottle (pink cap + dark lower barrel)
+        #    while completely excluding shadowed wood and white PLA jaws touching the bottle!
+        empty = np.full((240, 320, 3), (180, 190, 198), dtype=np.uint8)
+        seg = real.FastRealForegroundSegmenter(empty_table_bgr=empty)
+
+        # Front view test (matches empty_table_bgr -> front background subtraction branch)
+        front = empty.copy()
+        cv2.circle(front, (160, 130), 16, (195, 110, 195), -1)
+        emb_f, meta_f = seg.encode(front)
+        self.assertTrue(emb_f["is_front"])
+        cands_f = seg.decode(emb_f, meta_f, [(160.0, 130.0)], [1.0])
+        self.assertEqual(len(cands_f), 1)
+        self.assertGreater(int(cands_f[0][1].sum()), 500)
+
+        # Wrist view test (different top lighting -> wrist branch): wood + shadow + touching white jaws + two-tone bottle
+        wrist = np.full((240, 320, 3), (162, 168, 174), dtype=np.uint8)
+        cv2.rectangle(wrist, (0, 0), (110, 120), (115, 120, 125), -1)  # medium-gray desk shadow
+        cv2.rectangle(wrist, (125, 110), (195, 165), (25, 22, 28), -1)  # dark lower bottle barrel
+        cv2.circle(wrist, (160, 110), 34, (190, 105, 185), -1)  # bright pink top cap
+        cv2.rectangle(wrist, (95, 135), (128, 239), (145, 148, 150), -1)  # left white PLA jaw touching barrel
+        cv2.rectangle(wrist, (192, 135), (225, 239), (145, 148, 150), -1)  # right white PLA jaw touching barrel
+        emb_w, meta_w = seg.encode(wrist)
+        self.assertFalse(emb_w["is_front"])
+        cands_w = seg.decode(emb_w, meta_w, [(160.0, 110.0)], [1.0])
+        self.assertEqual(len(cands_w), 1)
+        m_w = cands_w[0][1]
+        self.assertTrue(bool(m_w[110, 160]))  # pink cap included
+        self.assertTrue(bool(m_w[150, 160]))  # dark lower barrel included!
+        self.assertFalse(bool(m_w[200, 110]))  # left white jaw excluded!
+        self.assertFalse(bool(m_w[200, 210]))  # right white jaw excluded!
+        self.assertFalse(bool(m_w[50, 50]))   # desk shadow excluded!
+
+        # 3) CLI defaults use 1.56x wrist FOV zoom & zero-EdgeSAM fast segmenter
+        p_def = real.build_arg_parser().parse_args([])
+        self.assertAlmostEqual(p_def.wrist_fov_zoom, 1.56, places=2)
+        self.assertEqual(p_def.segmenter, "fast")
+
+
+class TestActV4Sim2Real(unittest.TestCase):
+    """TDD tests for Phase 2 ACT v4 Sim-to-Real domain-aligned environment, expert, stress suite, and bundle."""
+
+    def test_act_v4_env_mutates_geometry_table_z_and_restores_catalog(self) -> None:
+        from rua_arm.act_v4 import ActV4SimEnv, DEFAULT_P24_TRACKING
+        from sim_env import ALL_OBJECTS_CATALOG, OBJECT_CATALOG
+
+        orig_spec = dict(OBJECT_CATALOG["blue_cylinder"])
+        self.assertEqual(DEFAULT_P24_TRACKING.shape, (4, 3))
+        with ActV4SimEnv(width=160, height=120, control_hz=20, seed=123) as env:
+            env.configure_episode(
+                cylinder_diam_m=0.040,
+                cylinder_height_m=0.055,
+                sag_scale=1.0,
+                table_z_m=0.008,
+                wrist_exposure_profile=(1.26, 0.80, 0.025),
+                real_rig_visual=True,
+            )
+            env.reset(
+                seed=123,
+                target_object="blue_cylinder",
+                active_objects=["blue_cylinder"],
+                object_poses={"blue_cylinder": (0.240, -0.020, 0.0)},
+            )
+            # 1) Avoids double-sag confound: servo_kp_scale forced to 1.0 & delay queue cleared
+            self.assertEqual(env.cfg.servo_kp_scale, 1.0)
+            self.assertEqual(len(env._delay_queue), 0)
+            # 2) Elevated table_z (+8 mm) + 55 mm bottle height -> center settles near 8 + 27.5 = 35.5 mm
+            self.assertAlmostEqual(env.table_surface_z([0.24, -0.02]), 0.008, delta=0.0015)
+            pos, _ = env.get_object_pose("blue_cylinder")
+            self.assertAlmostEqual(float(pos[2]), 0.008 + 0.0275, delta=0.0025)
+            # 3) Wrist rendering applies dark exposure transform cleanly and mask matches 40x55 mm bottle
+            wrist_bgr = env.render_camera("wrist")
+            wrist_mask = env.render_target_mask("wrist", "blue_cylinder")
+            self.assertEqual(wrist_bgr.shape, (120, 160, 3))
+            self.assertGreater(int((wrist_mask > 0).sum()), 300)
+
+        # Global catalog MUST be restored bit-for-bit after close()
+        self.assertEqual(OBJECT_CATALOG["blue_cylinder"]["size"], orig_spec["size"])
+        self.assertEqual(OBJECT_CATALOG["blue_cylinder"]["width_m"], orig_spec["width_m"])
+        self.assertEqual(ALL_OBJECTS_CATALOG["blue_cylinder"]["height_m"], orig_spec["height_m"])
+
+    def test_act_v4_compensated_expert_grasps_flat_eraser_and_wide_bottle_under_p24_sag(self) -> None:
+        from rua_arm.act_v4 import ActV4SimEnv, run_act_v4_expert_episode
+
+        with ActV4SimEnv(width=160, height=120, control_hz=20, seed=500) as env:
+            # 1) Flat 15 mm yellow_eraser on +8 mm elevated table under full P=24 gravity sag
+            res_flat = run_act_v4_expert_episode(
+                env,
+                seed=62001,
+                target="yellow_eraser",
+                render=False,
+                override_domain={"sag_scale": 1.05, "table_z_m": 0.008},
+            )
+            self.assertTrue(res_flat["success"], f"Flat eraser expert failed: {res_flat}")
+            self.assertGreaterEqual(res_flat["lift_cm"], 4.5)
+
+            # 2) Wide 40x55 mm purple bottle on +8 mm elevated table under full P=24 gravity sag
+            res_wide = run_act_v4_expert_episode(
+                env,
+                seed=62002,
+                target="blue_cylinder",
+                render=False,
+                override_domain={
+                    "sag_scale": 1.05,
+                    "table_z_m": 0.008,
+                    "cylinder_diam_m": 0.040,
+                    "cylinder_height_m": 0.055,
+                },
+            )
+            self.assertTrue(res_wide["success"], f"Wide 40x55 bottle expert failed: {res_wide}")
+            self.assertGreaterEqual(res_wide["lift_cm"], 4.5)
+
+    def test_act_v4_stress_suite_spec_and_cleanroom_bundle_safety(self) -> None:
+        import tarfile
+        from rua_arm.act_v4 import (
+            STRESS_BASE_SEED,
+            TRAIN_V4_BASE_SEED,
+            build_stress_suite_specs,
+            pack_act_v4_colab_bundle,
+        )
+
+        specs = build_stress_suite_specs()
+        self.assertEqual(len(specs), 100)
+        seeds = {s["seed"] for s in specs}
+        self.assertEqual(len(seeds), 100)
+        # Strictly disjoint from frozen Gate-A S4 (2000..2099), Sorting (3000..4099), and v3/v4 training
+        self.assertTrue(all(s >= STRESS_BASE_SEED and s < STRESS_BASE_SEED + 100 for s in seeds))
+        self.assertTrue(seeds.isdisjoint(set(range(2000, 2100))))
+        self.assertLess(max(seeds), TRAIN_V4_BASE_SEED)
+        buckets = [s["bucket"] for s in specs]
+        self.assertEqual(buckets.count("wide_40x55"), 50)
+        self.assertEqual(buckets.count("wide_varied"), 30)
+        self.assertEqual(buckets.count("multi_shape"), 20)
+
+        with tempfile.TemporaryDirectory() as td:
+            bundle_path = Path(td) / "act_v4_code_bundle.tar.gz"
+            info = pack_act_v4_colab_bundle(bundle_path)
+            self.assertTrue(bundle_path.is_file())
+            self.assertTrue(Path(info["sha256_path"]).is_file())
+            with tarfile.open(bundle_path, "r:gz") as tf:
+                names = tf.getnames()
+            stl_count = sum(1 for n in names if n.endswith(".stl"))
+            self.assertEqual(stl_count, 19)
+            self.assertIn("robot_arm_colab_v4/rua_arm/act_v4.py", names)
+            self.assertIn("robot_arm_colab_v4/rua_arm/fit_tracking.py", names)
+            self.assertFalse(any(n.endswith(".env") or n.endswith("/config.json") for n in names))
+
+    def test_colab_act_v4_notebook_and_default_policy_resolution(self) -> None:
+        from rua_arm import real_backend as real
+
+        # 1) Real backend auto-selects ACT v4 when logs/act_so101_vprompt_v4/pretrained_model/config.json is present
+        with tempfile.TemporaryDirectory() as td:
+            root_tmp = Path(td)
+            v3_dir = root_tmp / "logs/act_so101_vprompt_v3/pretrained_model"
+            v4_dir = root_tmp / "logs/act_so101_vprompt_v4/pretrained_model"
+            v3_dir.mkdir(parents=True)
+            self.assertEqual(real.resolve_default_policy_dir(root_tmp), v3_dir)
+            v4_dir.mkdir(parents=True)
+            (v4_dir / "config.json").write_text('{"type": "act"}', encoding="utf-8")
+            self.assertEqual(real.resolve_default_policy_dir(root_tmp), v4_dir)
+
+        # 2) colab_act_v4.ipynb syntax & dual-100 Sim-to-Real gate contract
+        nb_path = ROOT / "rua_arm" / "colab_act_v4.ipynb"
+        self.assertTrue(nb_path.is_file(), f"Missing notebook: {nb_path}")
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        self.assertEqual(nb.get("nbformat"), 4)
+        code_cells = ["".join(c.get("source", [])) for c in nb.get("cells", []) if c.get("cell_type") == "code"]
+        self.assertGreaterEqual(len(code_cells), 5)
+        for idx, src in enumerate(code_cells):
+            # Never use %%bash in Colab cells: IPython %%bash buffers all output via communicate() until cell exit.
+            self.assertFalse(src.lstrip().startswith("%%bash"), f"Cell {idx} uses %%bash which hides live output in Colab")
+            compile(src, f"colab_act_v4_cell_{idx}", "exec")
+        joined = "\n".join(code_cells)
+        for token in (
+            "act_v4_code_bundle.tar.gz",
+            "local/so101_vprompt_act_v4",
+            "eval_sim_policy.py",
+            "--eval-stress",
+            "act_v4_pretrained_model.tar.gz",
+            "90.0",
+            "PYTHONUNBUFFERED",
+        ):
+            self.assertIn(token, joined)
+
+        # 3) act_v4.py prevents O(N^2) single-file MP4 concat and avoids parent EGL init before spawn workers
+        act_v4_src = (ROOT / "rua_arm" / "act_v4.py").read_text(encoding="utf-8")
+        self.assertIn("video_files_size_in_mb=", act_v4_src)
+        self.assertLess(act_v4_src.index("if args.collect > 0:"), act_v4_src.index("if args.preview_filmstrip:"))
 
 
 if __name__ == "__main__":
