@@ -4,6 +4,7 @@
 
 ## 当前状态快照
 
+- **2026-12-23 RUA 真机部署说明与复核修复**。已在 [项目首页](README.md) 补充 Python 运行时的来源及任务执行过程。单物抓取通过 `RuaAgentRunner` 和 `RuaRuntime` 执行，两区分拣通过 `--sort-real` 直接向 `RuaRuntime` 提交几何抓放任务。抓取结果由夹爪开度空闭阈值、任务完成状态和末端离桌高度（≥ 3.5 cm）共同判定（同时记录夹爪舵机负载）。Gemini + ACT 语言抓取为单独的真机实验。根据交叉审查反馈，补齐了 `rua_arm/real_backend.py` 中 `--sort-real` 真机分支缺失的 `wrist_fov_zoom` 局部变量定义，避免调用 `RealRobotBackend` 时触发 `NameError`。修复后复跑 WSL2 全量 80 项离线测试（RUA 59、仿真 16、标定 5）全部通过。本次未运行真机或重新训练模型。
 - **2026-12-23 核对真机与仿真记录**。单物抓取、按颜色规则分到木桌和白纸的两区分拣、Gemini + ACT v3 语言抓取均见[演示](README.md)。`--sort-real` 使用几何抓放。12 月 22 日两区分拣的完整遥测共 325 步。单次录像不能用来推算真机成功率。RUA v2 在 MuJoCo 中的两组整批评测采用 Qwen3-VL-8B 与 ACT v3 混合技能，运行编号与命令见[评测指南](rua_arm/README.md)。
 - **本地复验**。固定套件校验通过，`dev`、`eval` 各 100 场。WSL2 共 80 项测试通过（RUA 59、仿真 16、标定 5）。重新运行 `python -m rua_arm.fit_tracking logs/real_telemetry/*_air_*.jsonl`，三条空载轨迹的 433 个留出样本得到末端位置 RMSE `8.841 → 1.304 mm`。未重新运行云端整批评测或真机。
 - **2026-12-22 ACT v4 训练与双测试集评测完成**。权重已下载到 `logs/act_so101_vprompt_v4/pretrained_model/`。Gate B 属于模拟实机参数的仿真压测。尚无 v4 真机批量验收结果。

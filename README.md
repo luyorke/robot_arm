@@ -1,20 +1,29 @@
-# SO-ARM101 视觉抓取与分拣
+# SO-ARM101 机械臂抓取与分拣 · RUA 真机部署
 
-一台 SO-ARM101 从臂，两路普通 RGB 相机。前置相机观察整张桌面，腕部相机在夹爪接近物体时补充细节。我在 MuJoCo 中生成训练示范，比较 SmolVLA 和 ACT 的抓取表现，并实现了 **Robot-Use Agent（RUA）**，将选物、抓取、放置和重试串成可执行的任务。
+我参考 [Hebbian RUA 控制模型](https://github.com/Hebbian-Robotics/rua/blob/7ba79faa79d86d725613d36f3d6f5b05e70eb7b7/docs/control-model.md)，用 Python 实现了 **Robot-Use Agent（RUA）任务执行框架**，并在 SO-ARM101 真机上部署。前置 RGB 相机观察桌面，腕部相机提供夹爪附近的细节。下方两段实拍展示 RUA 如何控制单臂抓取和两区分拣。
 
-## RUA 真机抓取与分拣
+[真机执行程序](rua_arm/real_backend.py) · [RUA 运行时](rua_arm/runtime.py) · [任务协议](rua_arm/protocol.py) · [仿真评测](#mujoco-评测)
+
+## RUA 真机演示
 
 | [单物抓取 · 13 秒 MP4](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/pick.mp4) | [双物分拣 · 55 秒 MP4](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/sort.mp4) |
 | :---: | :---: |
 | [![白色机械臂抓起紫瓶并放回桌面](media/pick.gif)](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/pick.mp4) | [![紫瓶移至木桌，黑色物体移至白纸](media/sort.gif)](https://github.com/luyorke/robot_arm/raw/refs/heads/main/media/sort.mp4) |
 
-左侧是单物抓取，机械臂从干扰物中抓起紫瓶并放回。[单物程序](rua_arm/real_backend.py)可选择几何抓取或 ACT 技能。
+左侧，机械臂从干扰物中抓起紫瓶并放回。右侧，机械臂把紫瓶从白纸移到木桌，再把黑色物体移到白纸。点击动图可下载原速无声视频。
 
-右侧是两区分拣。`--sort-real` 根据颜色规则选物，结合桌面标定与逆运动学计算抓放位置，先把紫瓶移到木桌，再把黑色物体移到白纸。该过程不调用语言模型或 ACT。点击动图可看原速无声视频。
+### 从选物到放置，RUA 如何执行一次分拣
 
-[控制流程与评测记录](rua_arm/README.md) · [MuJoCo 结果](#mujoco-评测) · [运行指南](#运行指南)
+以右侧两区分拣为例，颜色规则指定每件物体的目标区域，RUA 负责执行抓放任务。真机分拣采用几何控制，整个过程无需调用语言模型或 ACT。
 
-## ACT 真机抓取
+1. **选择目标。** [分拣程序](rua_arm/real_backend.py)读取当前画面，识别待抓物体和白纸边界。根据桌面标定和逆运动学，在目标区域内寻找机械臂能够到达的空位。
+2. **提交抓取任务。** 将悬停、下探、合爪和抬升组成一次抓取请求。[RUA 运行时](rua_arm/runtime.py)检查请求编号、机械臂状态版本和图像序号，防止重复执行或依据旧画面运动。
+3. **检查抓取结果。** 程序比较夹爪开度与空闭阈值，判断物体是否仍被夹持（同时记录夹爪舵机负载），并检查任务是否完成、夹爪末端是否高出桌面至少 3.5 cm。未通过时，机械臂回到初始位置并停止本轮分拣。
+4. **提交放置任务。** 确认抓稳后，重新读取机械臂状态，提交搬运、下放、松爪和回位动作。处理下一件物体前，再次观察桌面。
+
+单物抓取由 `RuaAgentRunner` 组织任务。两区分拣由 `--sort-real` 按颜色规则提交任务。两个入口共用 `RuaRuntime` 和 `RealRobotBackend`。[查看真机与仿真的执行方式](rua_arm/README.md)
+
+## 独立的 Gemini + ACT 真机抓取实验
 
 左侧演示中，[视觉语言模型（VLM）Gemini](agent.py) 根据指令 “Pick up the purple bottle.” 从紫瓶和白色耳机盒中选出目标。[视觉提示模块](visual_prompt_bridge.py)用 EdgeSAM 分割目标，再通过桌面标定和正运动学把目标投影到腕部视角。[ACT v3](run_real_act.py) 根据两路图像和关节状态预测动作序列。
 
@@ -26,7 +35,9 @@
 
 ## MuJoCo 评测
 
-抓取使用固定的 S4 测试集，包含 80 个已见物体场景和 20 个未见物体场景。下表区分策略接收的目标提示，成功次数均来自仿真。
+RUA 在 MuJoCo 中使用混合策略。Qwen3-VL-8B 根据物体编号选取目标，RUA 调用 ACT v3 抓取，放置后检查物体轮廓，必要时改用几何控制重抓。下表的 97/100 和 94/100 均为仿真结果。
+
+抓取使用固定的 S4 测试集，包含 80 个已见物体场景和 20 个未见物体场景。SmolVLA 与 ACT 使用仿真示范训练。
 
 | 任务 | 方法 | 目标提示与执行方式 | 成功次数 |
 | --- | --- | --- | ---: |

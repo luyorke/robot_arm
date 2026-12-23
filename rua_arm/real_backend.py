@@ -2637,6 +2637,7 @@ def _cmd_sort_real(args: argparse.Namespace, *, dry_run: bool) -> dict[str, Any]
         flush=True,
     )
     wrist_shift = (float(args.wrist_shift[0]), float(args.wrist_shift[1]))
+    wrist_fov_zoom = float(getattr(args, "wrist_fov_zoom", DEFAULT_REAL_WRIST_FOV_ZOOM))
     transfers: list[dict[str, Any]] = []
     interrupted = False
     http_server: RuaHttpServer | None = None
